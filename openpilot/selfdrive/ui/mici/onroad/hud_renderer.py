@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from openpilot.selfdrive.ui.mici.onroad.accel_bar import AccelBar
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -107,6 +108,7 @@ class HudRenderer(Widget):
     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
 
     self._torque_bar = TorqueBar()
+    self._accel_bar = AccelBar()
 
     self._txt_wheel: rl.Texture = gui_app.texture('icons_mici/wheel.png', WHEEL_SIZE, WHEEL_SIZE)
     self._txt_wheel_highlight = glow_highlight_texture('icons_mici/wheel.png', WHEEL_SIZE)
@@ -129,6 +131,7 @@ class HudRenderer(Widget):
 
   def set_torque_bar_hidden(self, hidden: bool):
     self._torque_bar.set_hidden(hidden)
+    self._accel_bar.set_hidden(hidden)
 
   def set_can_draw_top_icons(self, can_draw_top_icons: bool):
     """Set whether to draw the top part of the HUD."""
@@ -177,6 +180,9 @@ class HudRenderer(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
 
+    # drawn first so it never covers the torque bar
+    self._accel_bar.set_torque(self._torque_bar.torque)
+    self._accel_bar.render(rect)
     self._torque_bar.render(rect)
 
     if self.is_cruise_set:
