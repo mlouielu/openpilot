@@ -23,6 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_debug import MazdaDebug
+from openpilot.selfdrive.car.parking_brake import ParkingBrake
 
 REPLAY = "REPLAY" in os.environ
 
@@ -157,6 +158,7 @@ class Car:
     self.brake_lights = BrakeLights(self.CP)
     self.stock_acc = StockAcc(self.CP)
     self.mazda_debug = MazdaDebug(self.CP)
+    self.parking_brake = ParkingBrake(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -179,6 +181,8 @@ class Car:
     self.brake_lights.update(can_list)
     self.stock_acc.update(can_list)
     self.mazda_debug.update(can_list)
+    self.parking_brake.update(can_list)
+    self.parking_brake.apply(CS)
 
     self.sm.update(0)
 
