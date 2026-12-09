@@ -159,6 +159,11 @@ class TorqueBar(Widget):
   def set_hidden(self, hidden: bool):
     self._hidden = hidden
 
+  @property
+  def torque(self) -> float:
+    """Filtered torque utilization, -1 to 1"""
+    return self._torque_filter.x
+
   def _update_state(self):
     # torque line
     if ui_state.sm['controlsState'].lateralControlState.which() in ('angleState', 'curvatureState'):
