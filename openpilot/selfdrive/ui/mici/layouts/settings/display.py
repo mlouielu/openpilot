@@ -16,9 +16,9 @@ class DisplayLayoutMici(NavScroller):
                                                "from your pedal or the car braking by itself.")
     clean_view = BigParamControl("clean view when disengaged", "CleanDisengagedView",
                                  description="Hide the bottom shade and the confidence ball while openpilot isn't engaged.")
-    eco_dial = BigParamControl("eco dial", "ShowEcoDial",
-                               description="Show instant mpg in the speed dial on the left, " +
-                                           "with a green tick at your trip A average. Mazda only.")
+    eco_dial = BigParamControl("eco bar", "ShowEcoDial",
+                               description="Instant mpg as a bar on the left edge, green while beating your trip A " +
+                                           "average (the number and the tick). Mazda only.")
     mazda_debug = BigParamControl("mazda debug overlay", "MazdaDebugOverlay",
                                   description="Show raw Mazda CAN readings under investigation: gear, fuel, " +
                                               "range and radar tracks. For debugging only.")
