@@ -15,7 +15,7 @@ ACCEL_LINE_RADIUS = 1200
 ACCEL_LINE_OFFSET = 8
 ACCEL_LINE_HEIGHT = 8
 # m/s^2, coasting wobbles around zero from drag and slopes, so only clear accel or decel shows
-ACCEL_DEADZONE = (0.3, 0.6)
+ACCEL_DEADZONE = (0.2, 0.4)
 
 
 class AccelBar(Widget):
