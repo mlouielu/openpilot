@@ -12,7 +12,9 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
-ECO_STYLE = os.getenv("ECO_STYLE", "bar")  # bar: a strip on the side panel's edge, dial: in the speed dial's spot
+# bar: a strip on the side panel's edge, dot: a dot moving on that strip instead of filling it, dial: in the speed dial's spot
+ECO_STYLE = os.getenv("ECO_STYLE", "bar")
+ECO_DOT_RADIUS = 5
 ECO_WINDOW = 4.0  # s of fuel counts per reading, the counter is coarse
 ECO_RADIUS, ECO_THICKNESS = 22, 5  # the speed dial icon is 56x48
 ECO_START, ECO_SWEEP = 150, 240  # degrees, clockwise from bottom left round to bottom right: open at the bottom
@@ -76,7 +78,7 @@ class LongIndicator(Widget):
       self._draw_eco_dial(dial_rect, dial_lit)
     else:
       self._draw_centered(self._txt_speed_dial, dial_rect, 120, dial_lit)
-      if self._eco and ECO_STYLE == "bar":
+      if self._eco and ECO_STYLE in ("bar", "dot"):
         self._draw_eco_bar(rect, dial_lit)
 
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
@@ -114,9 +116,11 @@ class LongIndicator(Widget):
     # without an average yet (just after a trip A reset) fall back to the cluster's 0-80 scale
     full = ECO_BAR_TOP * self._eco_avg if self._eco_avg is not None else MPG_CAP
     fill = min(max(self._eco_mpg.x / full, 0.), 1.)
-    if fill > 1e-3:
-      h = (bottom - top) * fill
-      better = 0. if self._eco_avg is None else min(max((fill - 0.5) / ECO_BLEND + 0.5, 0.), 1.)
+    better = 0. if self._eco_avg is None else min(max((fill - 0.5) / ECO_BLEND + 0.5, 0.), 1.)
+    h = (bottom - top) * fill
+    if ECO_STYLE == "dot":
+      rl.draw_circle_v(rl.Vector2(x + ECO_BAR_WIDTH / 2, bottom - h), ECO_DOT_RADIUS, blend_colors(white, green, better))
+    elif fill > 1e-3:
       rl.draw_rectangle_rec(rl.Rectangle(x, bottom - h, ECO_BAR_WIDTH, h), blend_colors(white, green, better))
     if self._eco_avg is not None:
       y = (top + bottom) / 2
