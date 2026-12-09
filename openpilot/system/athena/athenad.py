@@ -43,7 +43,7 @@ from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware import HARDWARE, PC
-from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH, is_cabin_file
+from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH, is_cabin_file, is_local_only_file
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
@@ -339,6 +339,11 @@ def upload_handler(end_event: threading.Event) -> None:
       # also drops cabin files queued before blocking was turned on
       if is_cabin_file(item.path) and cabin_requests_blocked():
         cloudlog.event("athena.upload_handler.cabin_blocked", fn=item.path)
+        finish_upload(tid)
+        continue
+
+      if is_local_only_file(item.path):
+        cloudlog.event("athena.upload_handler.local_only", fn=item.path)
         finish_upload(tid)
         continue
 
@@ -712,7 +717,7 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   blocked: list[str] = []
   block_cabin = cabin_requests_blocked()
   for file in files:
-    if block_cabin and is_cabin_file(file.fn):
+    if is_local_only_file(file.fn) or (block_cabin and is_cabin_file(file.fn)):
       blocked.append(file.fn)
       continue
 
@@ -747,7 +752,7 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
     cloudlog.event("athena.uploadFilesToUrls.failed", failed=failed, error=True)
     resp["failed"] = failed
   if blocked:
-    cloudlog.event("athena.uploadFilesToUrls.cabin_blocked", blocked=blocked)
+    cloudlog.event("athena.uploadFilesToUrls.blocked", blocked=blocked)
     resp["blocked"] = blocked
 
   return resp

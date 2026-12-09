@@ -163,6 +163,14 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
+  def test_no_upload_local_only(self):
+    f_paths = self.gen_files(lock=False, boot=False)
+    audio_path = self.make_file_with_data(self.seg_dir, "audio.ts", 1)
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
+    assert str(audio_path) not in upload_candidates, "Local only file selected for upload"
+    assert set(map(str, f_paths)) <= upload_candidates, "Other files not selected for upload"
+
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
     locks_cleared = threading.Event()

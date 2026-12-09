@@ -342,3 +342,43 @@ class TestLoggerd(OpenpilotTestCase):
 
     raw_audio_in_rlog = any(m.which() == 'rawAudioData' for m in LogReader(os.path.join(self._get_latest_log_dir(), 'rlog.zst')))
     assert raw_audio_in_rlog == record_audio
+
+  @parameterized.expand([(True, True), (True, False), (False, True)])
+  def test_record_audio_local_only(self, record_audio, local_only):
+    params = Params()
+    params.put_bool("RecordAudio", record_audio, block=True)
+    params.put_bool("RecordAudioLocalOnly", local_only, block=True)
+
+    self._publish_camera_and_audio_messages()
+
+    log_dir = self._get_latest_log_dir()
+    keep_local = record_audio and local_only
+    audio_ts_path = os.path.join(log_dir, 'audio.ts')
+    assert os.path.exists(audio_ts_path) == keep_local
+    assert not os.path.exists(audio_ts_path + '.lock')
+    if keep_local:
+      ffprobe_cmd = f"ffprobe -i {audio_ts_path} -show_entries stream=codec_type -of csv=p=0 -loglevel error"
+      assert subprocess.run(ffprobe_cmd, shell=True, capture_output=True).stdout.split() == [b'audio']
+
+    # local only audio stays out of the uploaded files
+    qcamera_ts_path = os.path.join(log_dir, 'qcamera.ts')
+    ffprobe_cmd = f"ffprobe -i {qcamera_ts_path} -show_streams -select_streams a -loglevel error"
+    has_audio_stream = subprocess.run(ffprobe_cmd, shell=True, capture_output=True).stdout.strip() != b''
+    assert has_audio_stream == (record_audio and not local_only)
+
+    raw_audio_in_rlog = any(m.which() == 'rawAudioData' for m in LogReader(os.path.join(log_dir, 'rlog.zst')))
+    assert raw_audio_in_rlog == (record_audio and not local_only)
+
+  def test_record_audio_local_only_rotation(self):
+    params = Params()
+    params.put_bool("RecordAudio", True, block=True)
+    params.put_bool("RecordAudioLocalOnly", True, block=True)
+
+    num_segs = 2
+    self._publish_camera_and_audio_messages(num_segs=num_segs, segment_length=4)
+
+    route_path = str(self._get_latest_log_dir()).rsplit("--", 1)[0]
+    for n in range(num_segs):
+      p = Path(f"{route_path}--{n}")
+      assert (p / "audio.ts").is_file(), f"no audio.ts in seg={n}"
+      assert not (p / "audio.ts.lock").exists(), f"audio.ts still locked in seg={n}"

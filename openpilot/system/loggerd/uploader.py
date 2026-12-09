@@ -16,7 +16,7 @@ from openpilot.common.utils import get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware.hw import Paths
-from openpilot.system.loggerd.config import is_cabin_file
+from openpilot.system.loggerd.config import is_cabin_file, is_local_only_file
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
 
@@ -112,7 +112,7 @@ class Uploader:
           cloudlog.event("uploader_getxattr_failed", key=key, fn=fn)
           # deleter could have deleted, so skip
           continue
-        if is_uploaded:
+        if is_uploaded or is_local_only_file(name):
           continue
 
         if block_cabin and is_cabin_file(name):
