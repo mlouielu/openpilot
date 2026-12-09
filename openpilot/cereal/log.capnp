@@ -2656,7 +2656,7 @@ struct Event {
     # DON'T change which struct it points to
     brakeLights @107 :Custom.BrakeLights;
     stockAcc @108 :Custom.StockAcc;
-    customReserved2 @109 :Custom.CustomReserved2;
+    mazdaDebug @109 :Custom.MazdaDebug;
     customReserved3 @110 :Custom.CustomReserved3;
     customReserved4 @111 :Custom.CustomReserved4;
     customReserved5 @112 :Custom.CustomReserved5;
