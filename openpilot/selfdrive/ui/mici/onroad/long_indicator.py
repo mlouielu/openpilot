@@ -4,18 +4,21 @@ import os
 import numpy as np
 import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
+from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, blend_colors
 from openpilot.selfdrive.ui.mici.onroad.fuel import MPG_CAP, FuelTracker, instant_mpg, trip_a_mpg
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
-ECO_STYLE = os.getenv("ECO_STYLE", "dial")  # dial: in the speed dial's spot, bar: a strip on the side panel's edge
+ECO_STYLE = os.getenv("ECO_STYLE", "bar")  # bar: a strip on the side panel's edge, dial: in the speed dial's spot
 ECO_WINDOW = 4.0  # s of fuel counts per reading, the counter is coarse
 ECO_RADIUS, ECO_THICKNESS = 22, 5  # the speed dial icon is 56x48
 ECO_START, ECO_SWEEP = 150, 240  # degrees, clockwise from bottom left round to bottom right: open at the bottom
 ECO_BAR_WIDTH, ECO_BAR_MARGIN = 4, 16  # px, along the side panel's right edge, clear of the rounded corners
+ECO_BLEND_MPG = 4  # the bar turns green over this many mpg around the average
+ECO_AVG_FONT_SIZE, ECO_AVG_Y = 22, 79  # the average's number, between the DMoji (to ~62 px) and the speed dial (from ~96)
 
 
 class LongIndicator(Widget):
@@ -33,6 +36,7 @@ class LongIndicator(Widget):
     self._eco_fill = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
     self._eco_avg: float | None = None
     self._eco = False
+    self._font = gui_app.font(FontWeight.SEMI_BOLD)
 
   @staticmethod
   def _texture(name: str, width: int, height: int) -> rl.Texture:
@@ -101,13 +105,21 @@ class LongIndicator(Widget):
     x = rect.x + rect.width - ECO_BAR_WIDTH - 2
     top, bottom = rect.y + ECO_BAR_MARGIN, rect.y + rect.height - ECO_BAR_MARGIN
     rl.draw_rectangle_rec(rl.Rectangle(x, top, ECO_BAR_WIDTH, bottom - top), rl.Color(255, 255, 255, round(255 * 0.25 * alpha)))
+    white, green = rl.Color(255, 255, 255, round(255 * alpha)), rl.Color(0, 255, 38, round(255 * alpha))
     fill = min(max(self._eco_fill.x, 0.), 1.)
     if fill > 1e-3:
       h = (bottom - top) * fill
-      rl.draw_rectangle_rec(rl.Rectangle(x, bottom - h, ECO_BAR_WIDTH, h), rl.Color(255, 255, 255, round(255 * alpha)))
+      # green while beating trip A's average, eased over a few mpg so it doesn't flicker at the tick
+      better = 0. if self._eco_avg is None else min(max((fill * MPG_CAP - self._eco_avg) / ECO_BLEND_MPG + 0.5, 0.), 1.)
+      rl.draw_rectangle_rec(rl.Rectangle(x, bottom - h, ECO_BAR_WIDTH, h), blend_colors(white, green, better))
     if self._eco_avg is not None:
       y = bottom - (bottom - top) * min(self._eco_avg / MPG_CAP, 1.)
-      rl.draw_line_ex(rl.Vector2(x - 3, y), rl.Vector2(x + ECO_BAR_WIDTH + 1, y), 2, rl.Color(0, 255, 38, round(255 * alpha)))
+      rl.draw_line_ex(rl.Vector2(x - 3, y), rl.Vector2(x + ECO_BAR_WIDTH + 1, y), 2, green)
+      # the average itself, steady enough to read, in the gap between the DMoji and the speed dial
+      text = f"{self._eco_avg:.0f}"
+      size = measure_text_cached(self._font, text, ECO_AVG_FONT_SIZE)
+      rl.draw_text_ex(self._font, text, rl.Vector2(x - 4 - size.x, rect.y + ECO_AVG_Y - size.y / 2), ECO_AVG_FONT_SIZE, 0,
+                      rl.Color(255, 255, 255, round(255 * 0.9 * alpha)))
 
   @staticmethod
   def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
