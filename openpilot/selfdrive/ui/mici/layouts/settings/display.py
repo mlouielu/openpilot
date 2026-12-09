@@ -16,12 +16,16 @@ class DisplayLayoutMici(NavScroller):
                                                "from your pedal or the car braking by itself.")
     clean_view = BigParamControl("clean view when disengaged", "CleanDisengagedView",
                                  description="Hide the bottom shade and the confidence ball while openpilot isn't engaged.")
+    mazda_debug = BigParamControl("mazda debug overlay", "MazdaDebugOverlay",
+                                  description="Show raw Mazda CAN readings under investigation: gear, fuel, " +
+                                              "range and radar tracks. For debugging only.")
 
     self._scroller.add_widgets([
       show_speed,
       accel_bar,
       brake_lights,
       clean_view,
+      mazda_debug,
     ])
 
     self._refresh_toggles = (
@@ -29,6 +33,7 @@ class DisplayLayoutMici(NavScroller):
       ("ShowAccelBar", accel_bar),
       ("ShowBrakeLights", brake_lights),
       ("CleanDisengagedView", clean_view),
+      ("MazdaDebugOverlay", mazda_debug),
     )
 
   def show_event(self):
