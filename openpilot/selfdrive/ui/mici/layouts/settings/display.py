@@ -18,7 +18,7 @@ class DisplayLayoutMici(NavScroller):
                                  description="Hide the bottom shade and the confidence ball while openpilot isn't engaged.")
     self._eco = BigMultiParamToggle("eco bar", "EcoStyle", ["off", "bar", "dot"],
                                     description="Instant mpg up the left edge: the middle line is your trip A average, " +
-                                                "green while beating it. Bar fills, dot moves. Mazda only.")
+                                                "green while beating it. Bar fills, dot moves. Stopped, the speed shows the average. Mazda only.")
     mazda_debug = BigParamControl("mazda debug overlay", "MazdaDebugOverlay",
                                   description="Show raw Mazda CAN readings under investigation: gear, fuel, " +
                                               "range and radar tracks. For debugging only.")

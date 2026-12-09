@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_OFFSET, SH
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.mici.onroad.accel_bar import AccelBar
+from openpilot.selfdrive.ui.mici.onroad.fuel import trip_a_mpg
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -115,6 +116,8 @@ class HudRenderer(Widget):
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._set_speed_alpha = 0.0
     self._current_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._stopped_mpg_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
+    self._stopped_mpg = 0.
     self._current_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
@@ -272,7 +275,18 @@ class HudRenderer(Widget):
     if alpha < 1e-2:
       return
 
+    # stopped, the speed reads 0 and says nothing: with the eco bar on, show trip A's average there instead
+    avg = None
+    if ui_state.eco_style and ui_state.received_since_started('mazdaDebug'):
+      avg = trip_a_mpg(ui_state.sm['mazdaDebug'].tripAvgRaw)
+    stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
+    if avg is not None:
+      self._stopped_mpg = avg
+
     speed_text = str(round(self.speed))
     unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
-    _draw_text(self._font_display, speed_text, rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4), FONT_SIZES.current_speed, alpha, rect)
-    _draw_text(self._font_semi_bold, unit_text, rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4), FONT_SIZES.speed_unit, alpha, rect)
+    for value, unit, a in ((speed_text, unit_text, alpha * (1 - stopped)), (f"{self._stopped_mpg:.0f}", "mpg", alpha * stopped)):
+      if a < 1e-2:
+        continue
+      _draw_text(self._font_display, value, rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4), FONT_SIZES.current_speed, a, rect)
+      _draw_text(self._font_semi_bold, unit, rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4), FONT_SIZES.speed_unit, a, rect)

@@ -5,8 +5,7 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, blend_colors
 from openpilot.selfdrive.ui.mici.onroad.fuel import MPG_CAP, FuelTracker, instant_mpg, trip_a_mpg
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.system.ui.lib.application import FontWeight, gui_app
-from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
 
 ECO_OFF, ECO_BAR, ECO_DOT = 0, 1, 2  # EcoStyle param
@@ -16,7 +15,6 @@ ECO_BAR_WIDTH, ECO_BAR_MARGIN = 4, 16  # px, along the side panel's right edge, 
 # the bar is relative to trip A's average, like Subaru's ECO gauge: the middle is the average, the top twice it
 ECO_BAR_TOP = 2.  # x the average
 ECO_BLEND = 0.1  # of the bar's height around the middle, where the fill turns from white to green
-ECO_AVG_FONT_SIZE, ECO_AVG_Y = 22, 79  # the average's number, between the DMoji (to ~62 px) and the speed dial (from ~96)
 
 
 class LongIndicator(Widget):
@@ -32,10 +30,8 @@ class LongIndicator(Widget):
     # eco bar: instant mpg up the side panel's edge, relative to trip A's average
     self._fuel = FuelTracker(ECO_WINDOW)
     self._eco_mpg = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
-    self._eco_stopped = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)  # the average's number only shows when stopped
     self._eco_avg: float | None = None
     self._eco = False
-    self._font = gui_app.font(FontWeight.SEMI_BOLD)
 
   @staticmethod
   def _texture(name: str, width: int, height: int) -> rl.Texture:
@@ -51,7 +47,7 @@ class LongIndicator(Widget):
     self._eco = ui_state.eco_style != ECO_OFF and ui_state.started and ui_state.received_since_started('mazdaDebug')
     if not self._eco:
       self._fuel.reset()
-      self._eco_mpg.x = self._eco_stopped.x = 0.
+      self._eco_mpg.x = 0.
       return
     md = ui_state.sm['mazdaDebug']
     now = rl.get_time()
@@ -59,7 +55,6 @@ class LongIndicator(Widget):
       self._fuel.update(now, md.fuelCounter, md.distanceCounter)
     mpg = instant_mpg(ui_state.sm['carState'].vEgo, self._fuel.lph(now))
     self._eco_mpg.update(0. if mpg is None else mpg)  # empty while stopped
-    self._eco_stopped.update(ui_state.sm['carState'].vEgo < 0.3)
     self._eco_avg = trip_a_mpg(md.tripAvgRaw)
 
   def _render(self, rect: rl.Rectangle) -> None:
@@ -81,7 +76,7 @@ class LongIndicator(Widget):
 
   def _draw_eco_bar(self, rect: rl.Rectangle, alpha: float) -> None:
     """a thin strip up the side panel's right edge, filled bottom up with instant mpg: the middle line is trip A's
-    average and the top twice it, green while beating the average. The average's number shows only when stopped"""
+    average and the top twice it, green while beating the average. Stopped, the speed shows the average instead"""
     if alpha < 1e-2:
       return
     x = rect.x + rect.width - ECO_BAR_WIDTH - 2
@@ -100,12 +95,6 @@ class LongIndicator(Widget):
     if self._eco_avg is not None:
       y = (top + bottom) / 2
       rl.draw_line_ex(rl.Vector2(x - 3, y), rl.Vector2(x + ECO_BAR_WIDTH + 1, y), 2, green)
-      number_alpha = 0.9 * alpha * self._eco_stopped.x
-      if number_alpha > 1e-2:
-        text = f"{self._eco_avg:.0f}"
-        size = measure_text_cached(self._font, text, ECO_AVG_FONT_SIZE)
-        rl.draw_text_ex(self._font, text, rl.Vector2(x - 4 - size.x, rect.y + ECO_AVG_Y - size.y / 2), ECO_AVG_FONT_SIZE, 0,
-                        rl.Color(255, 255, 255, round(255 * number_alpha)))
 
   @staticmethod
   def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
