@@ -10,7 +10,7 @@ from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.mici.onroad.accel_bar import AccelBar
 from openpilot.selfdrive.ui.mici.onroad.fuel import trip_a_mpg
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
-from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -40,8 +40,9 @@ class FontSizes:
 
 
 FONT_SIZES = FontSizes()
-# Inter's baseline sits this far down a line of text, as a share of the font size (hhea ascent / (ascent - descent))
-INTER_BASELINE = 2728 / (2728 + 680)
+# Inter's baseline sits this far down a line of text, as a share of the font size (hhea ascent / (ascent - descent)).
+# Text is drawn FONT_SCALE bigger than asked (see gui_app._patch_text_functions), so the baseline is too
+INTER_BASELINE = 2728 / (2728 + 680) * FONT_SCALE
 FUEL_PUMP_SIZE = 0.65  # x the unit text's size
 SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
