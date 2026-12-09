@@ -1,6 +1,3 @@
-import math
-import os
-
 import numpy as np
 import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -12,12 +9,9 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
-# bar: a strip on the side panel's edge, dot: a dot moving on that strip instead of filling it, dial: in the speed dial's spot
-ECO_STYLE = os.getenv("ECO_STYLE", "bar")
-ECO_DOT_RADIUS = 5
+ECO_OFF, ECO_BAR, ECO_DOT = 0, 1, 2  # EcoStyle param
 ECO_WINDOW = 4.0  # s of fuel counts per reading, the counter is coarse
-ECO_RADIUS, ECO_THICKNESS = 22, 5  # the speed dial icon is 56x48
-ECO_START, ECO_SWEEP = 150, 240  # degrees, clockwise from bottom left round to bottom right: open at the bottom
+ECO_DOT_RADIUS = 5
 ECO_BAR_WIDTH, ECO_BAR_MARGIN = 4, 16  # px, along the side panel's right edge, clear of the rounded corners
 # the bar is relative to trip A's average, like Subaru's ECO gauge: the middle is the average, the top twice it
 ECO_BAR_TOP = 2.  # x the average
@@ -35,7 +29,7 @@ class LongIndicator(Widget):
     self._status = StatusFade(0.1)
     self._txt_speed_dial = self._texture('speed_dial', 56, 48)
     self._should_draw = self._has_lead = False
-    # eco dial: the speed dial's spot shows instant mpg on a ring, with a tick at trip A's average
+    # eco bar: instant mpg up the side panel's edge, relative to trip A's average
     self._fuel = FuelTracker(ECO_WINDOW)
     self._eco_mpg = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
     self._eco_stopped = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)  # the average's number only shows when stopped
@@ -54,7 +48,7 @@ class LongIndicator(Widget):
     self._has_lead = has_lead
 
   def _update_state(self):
-    self._eco = ui_state.show_eco_dial and ui_state.started and ui_state.received_since_started('mazdaDebug')
+    self._eco = ui_state.eco_style != ECO_OFF and ui_state.started and ui_state.received_since_started('mazdaDebug')
     if not self._eco:
       self._fuel.reset()
       self._eco_mpg.x = self._eco_stopped.x = 0.
@@ -74,12 +68,9 @@ class LongIndicator(Widget):
     disengaged = self._status.weight(UIStatus.DISENGAGED)
     dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
     dial_lit = (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged) * dial_alpha
-    if self._eco and ECO_STYLE == "dial":
-      self._draw_eco_dial(dial_rect, dial_lit)
-    else:
-      self._draw_centered(self._txt_speed_dial, dial_rect, 120, dial_lit)
-      if self._eco and ECO_STYLE in ("bar", "dot"):
-        self._draw_eco_bar(rect, dial_lit)
+    self._draw_centered(self._txt_speed_dial, dial_rect, 120, dial_lit)
+    if self._eco:
+      self._draw_eco_bar(rect, dial_lit)
 
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
@@ -87,22 +78,6 @@ class LongIndicator(Widget):
     for i, ((txt, y), f) in enumerate(zip(self._icons, self._lit_filters, strict=True)):
       lit = f.update(self._has_lead if i == 0 else i <= personality + 1)
       self._draw_centered(txt, rect, y, (0.35 + (lit_alpha - 0.35) * lit) * icons_alpha)
-
-  def _draw_eco_dial(self, rect: rl.Rectangle, alpha: float) -> None:
-    """a ring open at the bottom, filled clockwise with instant mpg from 0 to MPG_CAP, ticked at trip A's average"""
-    if alpha < 1e-2:
-      return
-    center = rl.Vector2(rect.x + rect.width / 2, rect.y + 120)
-    inner, outer = ECO_RADIUS - ECO_THICKNESS, ECO_RADIUS
-    rl.draw_ring(center, inner, outer, ECO_START, ECO_START + ECO_SWEEP, 48, rl.Color(255, 255, 255, round(255 * 0.25 * alpha)))
-    fill = min(max(self._eco_mpg.x / MPG_CAP, 0.), 1.)
-    if fill > 1e-3:
-      rl.draw_ring(center, inner, outer, ECO_START, ECO_START + ECO_SWEEP * fill, 48, rl.Color(255, 255, 255, round(255 * alpha)))
-    if self._eco_avg is not None:
-      a = math.radians(ECO_START + ECO_SWEEP * min(self._eco_avg / MPG_CAP, 1.))
-      p0 = rl.Vector2(center.x + math.cos(a) * (inner - 3), center.y + math.sin(a) * (inner - 3))
-      p1 = rl.Vector2(center.x + math.cos(a) * (outer + 3), center.y + math.sin(a) * (outer + 3))
-      rl.draw_line_ex(p0, p1, 2, rl.Color(0, 255, 38, round(255 * alpha)))
 
   def _draw_eco_bar(self, rect: rl.Rectangle, alpha: float) -> None:
     """a thin strip up the side panel's right edge, filled bottom up with instant mpg: the middle line is trip A's
@@ -118,7 +93,7 @@ class LongIndicator(Widget):
     fill = min(max(self._eco_mpg.x / full, 0.), 1.)
     better = 0. if self._eco_avg is None else min(max((fill - 0.5) / ECO_BLEND + 0.5, 0.), 1.)
     h = (bottom - top) * fill
-    if ECO_STYLE == "dot":
+    if ui_state.eco_style == ECO_DOT:
       rl.draw_circle_v(rl.Vector2(x + ECO_BAR_WIDTH / 2, bottom - h), ECO_DOT_RADIUS, blend_colors(white, green, better))
     elif fill > 1e-3:
       rl.draw_rectangle_rec(rl.Rectangle(x, bottom - h, ECO_BAR_WIDTH, h), blend_colors(white, green, better))

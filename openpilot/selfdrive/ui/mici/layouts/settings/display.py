@@ -1,5 +1,5 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl
+from openpilot.selfdrive.ui.mici.widgets.button import BigMultiParamToggle, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 
@@ -16,9 +16,9 @@ class DisplayLayoutMici(NavScroller):
                                                "from your pedal or the car braking by itself.")
     clean_view = BigParamControl("clean view when disengaged", "CleanDisengagedView",
                                  description="Hide the bottom shade and the confidence ball while openpilot isn't engaged.")
-    eco_dial = BigParamControl("eco bar", "ShowEcoDial",
-                               description="Instant mpg as a bar on the left edge, green while beating your trip A " +
-                                           "average (the number and the tick). Mazda only.")
+    self._eco = BigMultiParamToggle("eco bar", "EcoStyle", ["off", "bar", "dot"],
+                                    description="Instant mpg up the left edge: the middle line is your trip A average, " +
+                                                "green while beating it. Bar fills, dot moves. Mazda only.")
     mazda_debug = BigParamControl("mazda debug overlay", "MazdaDebugOverlay",
                                   description="Show raw Mazda CAN readings under investigation: gear, fuel, " +
                                               "range and radar tracks. For debugging only.")
@@ -28,7 +28,7 @@ class DisplayLayoutMici(NavScroller):
       accel_bar,
       brake_lights,
       clean_view,
-      eco_dial,
+      self._eco,
       mazda_debug,
     ])
 
@@ -37,7 +37,6 @@ class DisplayLayoutMici(NavScroller):
       ("ShowAccelBar", accel_bar),
       ("ShowBrakeLights", brake_lights),
       ("CleanDisengagedView", clean_view),
-      ("ShowEcoDial", eco_dial),
       ("MazdaDebugOverlay", mazda_debug),
     )
 
@@ -46,3 +45,4 @@ class DisplayLayoutMici(NavScroller):
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
+    self._eco.set_value(self._eco._options[ui_state.params.get("EcoStyle", return_default=True)])

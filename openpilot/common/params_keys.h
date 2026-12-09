@@ -130,7 +130,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowBrakeLights", {PERSISTENT, BOOL, "1"}},
     {"CleanDisengagedView", {PERSISTENT, BOOL, "1"}},
     {"MazdaDebugOverlay", {PERSISTENT, BOOL}},
-    {"ShowEcoDial", {PERSISTENT, BOOL}},
+    {"EcoStyle", {PERSISTENT, INT, "0"}},  // 0 off, 1 bar, 2 dot
     {"RouteCount", {PERSISTENT, INT, "0"}},
     {"SnoozeUpdate", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SshEnabled", {PERSISTENT, BOOL}},
