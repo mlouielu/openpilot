@@ -22,6 +22,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
+from openpilot.selfdrive.car.mazda_debug import MazdaDebug
 
 REPLAY = "REPLAY" in os.environ
 
@@ -68,7 +69,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'])
-    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights', 'stockAcc'])
+    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights', 'stockAcc', 'mazdaDebug'])
 
     self.can_rcv_cum_timeout_counter = 0
 
@@ -155,6 +156,7 @@ class Car:
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.brake_lights = BrakeLights(self.CP)
     self.stock_acc = StockAcc(self.CP)
+    self.mazda_debug = MazdaDebug(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -176,6 +178,7 @@ class Car:
 
     self.brake_lights.update(can_list)
     self.stock_acc.update(can_list)
+    self.mazda_debug.update(can_list)
 
     self.sm.update(0)
 
@@ -235,6 +238,13 @@ class Car:
     sa_send.stockAcc.active = self.stock_acc.available and CS.cruiseState.enabled
     sa_send.stockAcc.accelCmd = self.stock_acc.accel_cmd
     self.pm.send('stockAcc', sa_send)
+
+    # debug overlay, 10 Hz is plenty to read
+    if self.mazda_debug.enabled and self.sm.frame % 10 == 0:
+      md_send = messaging.new_message('mazdaDebug')
+      md_send.valid = CS.canValid
+      self.mazda_debug.fill(md_send.mazdaDebug)
+      self.pm.send('mazdaDebug', md_send)
 
     if RD is not None:
       tracks_msg = messaging.new_message('radarTracks')
