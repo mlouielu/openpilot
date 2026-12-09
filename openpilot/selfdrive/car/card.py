@@ -20,6 +20,7 @@ from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.brake_lights import BrakeLights
 
 REPLAY = "REPLAY" in os.environ
 
@@ -66,7 +67,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'])
-    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'])
+    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights'])
 
     self.can_rcv_cum_timeout_counter = 0
 
@@ -151,6 +152,7 @@ class Car:
     self.params.put("CarParamsPersistent", cp_bytes)
 
     self.v_cruise_helper = VCruiseHelper(self.CP)
+    self.brake_lights = BrakeLights(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -169,6 +171,8 @@ class Car:
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
+
+    self.brake_lights.update(can_list)
 
     self.sm.update(0)
 
@@ -215,6 +219,12 @@ class Car:
     cs_send.carState.canErrorCounter = self.can_rcv_cum_timeout_counter
     cs_send.carState.cumLagMs = -self.rk.remaining * 1000.
     self.pm.send('carState', cs_send)
+
+    bl_send = messaging.new_message('brakeLights')
+    bl_send.valid = CS.canValid
+    bl_send.brakeLights.on = self.brake_lights.on(CS)
+    bl_send.brakeLights.pressure = self.brake_lights.pressure
+    self.pm.send('brakeLights', bl_send)
 
     if RD is not None:
       tracks_msg = messaging.new_message('radarTracks')

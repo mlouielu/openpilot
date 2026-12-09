@@ -10,7 +10,9 @@ $Cxx.namespace("cereal");
 # DO rename the structs
 # DON'T change the identifier (e.g. @0x81c2f05a394cf4af)
 
-struct CustomReserved0 @0x81c2f05a394cf4af {
+struct BrakeLights @0x81c2f05a394cf4af {
+  on @0 :Bool;  # brake lights, from the pedal or the car braking itself (e.g. stock ACC)
+  pressure @1 :Float32;  # brake pressure in the car's raw units, 0 when unknown
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {
