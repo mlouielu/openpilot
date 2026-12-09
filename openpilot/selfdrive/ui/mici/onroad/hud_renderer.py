@@ -40,6 +40,9 @@ class FontSizes:
 
 
 FONT_SIZES = FontSizes()
+# Inter's baseline sits this far down a line of text, as a share of the font size (hhea ascent / (ascent - descent))
+INTER_BASELINE = 2728 / (2728 + 680)
+FUEL_PUMP_SIZE = 0.65  # x the unit text's size
 SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
 
@@ -310,8 +313,9 @@ class HudRenderer(Widget):
       whole, decimal = f"{self._stopped_mpg:.1f}".split(".")
       _draw_text(self._font_display, whole, value_pos, FONT_SIZES.current_speed, a, rect)
       whole_w = measure_text_cached(self._font_display, whole, FONT_SIZES.current_speed).x
-      _draw_text(self._font_semi_bold, f".{decimal}", rl.Vector2(value_pos.x + whole_w + 2, value_pos.y + FONT_SIZES.current_speed * 0.5),
-                 FONT_SIZES.mpg_decimal, a, rect)
-      _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + 7), FONT_SIZES.speed_unit * 0.65, a)
-      _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + FONT_SIZES.speed_unit * 0.65 + 6, unit_pos.y),
-                 FONT_SIZES.speed_unit, a, rect)
+      # the decimal and the pump sit on the baselines of the number and of "mpg"
+      decimal_y = value_pos.y + INTER_BASELINE * (FONT_SIZES.current_speed - FONT_SIZES.mpg_decimal)
+      _draw_text(self._font_semi_bold, f".{decimal}", rl.Vector2(value_pos.x + whole_w + 2, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
+      pump_h = FONT_SIZES.speed_unit * FUEL_PUMP_SIZE
+      _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + INTER_BASELINE * FONT_SIZES.speed_unit - pump_h), pump_h, a)
+      _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + pump_h + 6, unit_pos.y), FONT_SIZES.speed_unit, a, rect)
