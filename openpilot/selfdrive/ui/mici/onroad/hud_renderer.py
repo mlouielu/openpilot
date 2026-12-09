@@ -45,6 +45,12 @@ FONT_SIZES = FontSizes()
 # Text is drawn FONT_SCALE bigger than asked (see gui_app._patch_text_functions), so the baseline is too
 INTER_BASELINE = 2728 / (2728 + 680) * FONT_SCALE
 FUEL_PUMP_SIZE = 0.65  # x the unit text's size
+# Inter's blank margin beside each glyph's ink, as a share of the font size: Bold digits' right, SemiBold digits' left
+# and the SemiBold dot's either side. For spacing the mpg's decimal by what's visible
+INTER_BOLD_DIGIT_RSB = dict(zip('0123456789', (0.05, 0.114, 0.053, 0.052, 0.044, 0.048, 0.05, 0.047, 0.048, 0.048), strict=True))
+INTER_SEMI_BOLD_DIGIT_LSB = dict(zip('0123456789', (0.053, 0.054, 0.06, 0.059, 0.051, 0.066, 0.053, 0.042, 0.053, 0.055), strict=True))
+INTER_SEMI_BOLD_DOT_BEARING = 0.067
+MPG_DECIMAL_GAP = 5  # px of empty space either side of the dot
 SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
 
@@ -324,7 +330,13 @@ class HudRenderer(Widget):
       whole_w = measure_text_cached(self._font_display, whole, FONT_SIZES.current_speed).x
       # the decimal and the pump sit on the baselines of the number and of "mpg"
       decimal_y = value_pos.y + INTER_BASELINE * (FONT_SIZES.current_speed - FONT_SIZES.mpg_decimal)
-      _draw_text(self._font_semi_bold, f".{decimal}", rl.Vector2(value_pos.x + whole_w + 2, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
+      # spaced by ink, not by the glyphs' boxes: their built-in side margins differ, so the dot looked closer to the decimal
+      big, small = FONT_SIZES.current_speed * FONT_SCALE, FONT_SIZES.mpg_decimal * FONT_SCALE
+      dot_x = value_pos.x + whole_w - INTER_BOLD_DIGIT_RSB[whole[-1]] * big + MPG_DECIMAL_GAP - INTER_SEMI_BOLD_DOT_BEARING * small
+      _draw_text(self._font_semi_bold, ".", rl.Vector2(dot_x, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
+      dot_ink_end = dot_x + measure_text_cached(self._font_semi_bold, ".", FONT_SIZES.mpg_decimal).x - INTER_SEMI_BOLD_DOT_BEARING * small
+      decimal_x = dot_ink_end + MPG_DECIMAL_GAP - INTER_SEMI_BOLD_DIGIT_LSB[decimal] * small
+      _draw_text(self._font_semi_bold, decimal, rl.Vector2(decimal_x, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
       pump_h = FONT_SIZES.speed_unit * FUEL_PUMP_SIZE
       _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + INTER_BASELINE * FONT_SIZES.speed_unit - pump_h), pump_h, a)
       _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + pump_h + 6, unit_pos.y), FONT_SIZES.speed_unit, a, rect)
