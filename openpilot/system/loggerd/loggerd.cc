@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "common/params.h"
+#include "system/loggerd/audio_writer.h"
 #include "system/loggerd/encoder/encoder.h"
 #include "system/loggerd/loggerd.h"
 #include "system/loggerd/video_writer.h"
@@ -230,6 +231,11 @@ void loggerd_thread() {
 
   auto poller = std::make_unique<Poller>();
 
+  // local only audio goes to its own file instead of qcamera.ts and the logs, which get uploaded
+  const bool audio_local_only = Params().getBool("RecordAudioLocalOnly");
+  std::unique_ptr<AudioWriter> audio_writer;
+  int audio_segment = -1;
+
   // subscribe to all socks
   for (const auto& [_, it] : services) {
     const bool encoder = util::ends_with(it.name, "EncodeData");
@@ -301,11 +307,21 @@ void loggerd_thread() {
               encoder->audio_initialized = true;
             }
           }
+          if (audio_local_only) {
+            if (!audio_writer || audio_segment != s.logger.segment()) {
+              audio_writer.reset();  // finish the previous segment's file first
+              audio_writer.reset(new AudioWriter(s.logger.segmentPath().c_str(), "audio.ts", sample_rate));
+              audio_segment = s.logger.segment();
+            }
+            audio_writer->write((uint8_t*)audio_data.begin(), audio_data.size(), event.getLogMonoTime() / 1000);
+          }
         }
 
         if (service.encoder) {
           s.last_camera_seen_tms = millis_since_boot();
           bytes_count += handle_encoder_msg(&s, msg, service.name, remote_encoders[sock], encoder_infos_dict[service.name]);
+        } else if (service.record_audio && audio_local_only) {
+          delete msg;
         } else {
           s.logger.write((uint8_t *)msg->getData(), msg->getSize(), in_qlog);
           bytes_count += msg->getSize();
