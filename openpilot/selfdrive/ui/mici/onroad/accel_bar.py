@@ -14,12 +14,15 @@ from openpilot.common.filter_simple import FirstOrderFilter
 ACCEL_LINE_RADIUS = 1200
 ACCEL_LINE_OFFSET = 8
 ACCEL_LINE_HEIGHT = 8
+# m/s^2, coasting wobbles around zero from drag and slopes, so only clear accel or decel shows
+ACCEL_DEADZONE = (0.3, 0.6)
 
 
 class AccelBar(Widget):
   def __init__(self):
     super().__init__()
-    self._accel_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
+    self._accel_filter = FirstOrderFilter(0, 0.5, 1 / gui_app.target_fps)
+    self._accelerating_filter = FirstOrderFilter(0, 0.3, 1 / gui_app.target_fps)
     self._alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
     self._hidden = False
@@ -37,8 +40,10 @@ class AccelBar(Widget):
     else:
       # stock ACC doesn't share its command, so show the acceleration it produces
       accel = ui_state.sm['carState'].aEgo
-    accel = float(np.nan_to_num(accel))
-    self._accel_filter.update(float(np.clip(accel / ACCEL_MAX if accel > 0 else accel / -ACCEL_MIN, -1, 1)))
+    accel = self._accel_filter.update(float(np.clip(np.nan_to_num(accel), ACCEL_MIN, ACCEL_MAX)))
+    # only switch color outside the deadzone, so it doesn't flip while fading out
+    if abs(accel) > ACCEL_DEADZONE[0]:
+      self._accelerating_filter.update(accel > 0)
 
   def _render(self, rect: rl.Rectangle) -> None:
     # fade out as torque nears its limit so the torque bar has all the attention
@@ -49,18 +54,19 @@ class AccelBar(Widget):
 
     # nothing while holding speed, fading in with the first bit of accel or decel
     accel = self._accel_filter.x
-    alpha *= float(np.interp(abs(accel), [0.02, 0.08], [0.0, 1.0]))
+    alpha *= float(np.interp(abs(accel), ACCEL_DEADZONE, [0.0, 1.0]))
     if alpha < 1e-2:
       return
 
     # grows out from the center to both sides: length is how hard, color is speeding up or slowing down
     top_angle = -90
-    half_span = TORQUE_ANGLE_SPAN * rect.width / (gui_app.width - SIDE_PANEL_WIDTH) / 2 * abs(accel)
+    length = accel / ACCEL_MAX if accel > 0 else accel / ACCEL_MIN
+    half_span = TORQUE_ANGLE_SPAN * rect.width / (gui_app.width - SIDE_PANEL_WIDTH) / 2 * min(length, 1.0)
     mid_r = ACCEL_LINE_RADIUS + ACCEL_LINE_HEIGHT / 2
     cx = rect.x + rect.width / 2
     cy = rect.y + rect.height + ACCEL_LINE_RADIUS - ACCEL_LINE_OFFSET
     pts = arc_bar_pts(mid_r, ACCEL_LINE_HEIGHT, top_angle - half_span, top_angle + half_span) + np.array([cx, cy], dtype=np.float32)
 
-    color = rl.Color(0, 255, 38, int(255 * 0.9 * alpha)) if accel > 0 else rl.Color(255, 0, 21, int(255 * 0.9 * alpha))
+    color = blend_colors(rl.Color(255, 0, 21, int(255 * 0.9 * alpha)), rl.Color(0, 255, 38, int(255 * 0.9 * alpha)), self._accelerating_filter.x)
     dimmed = rl.Color(255, 255, 255, int(255 * 0.35 * alpha))
     draw_polygon(rect, pts, color=blend_colors(dimmed, color, self._status.weight(UIStatus.ENGAGED)))
