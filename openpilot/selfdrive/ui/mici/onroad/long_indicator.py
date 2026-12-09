@@ -17,7 +17,9 @@ ECO_WINDOW = 4.0  # s of fuel counts per reading, the counter is coarse
 ECO_RADIUS, ECO_THICKNESS = 22, 5  # the speed dial icon is 56x48
 ECO_START, ECO_SWEEP = 150, 240  # degrees, clockwise from bottom left round to bottom right: open at the bottom
 ECO_BAR_WIDTH, ECO_BAR_MARGIN = 4, 16  # px, along the side panel's right edge, clear of the rounded corners
-ECO_BLEND_MPG = 4  # the bar turns green over this many mpg around the average
+# the bar is relative to trip A's average, like Subaru's ECO gauge: the middle is the average, the top twice it
+ECO_BAR_TOP = 2.  # x the average
+ECO_BLEND = 0.1  # of the bar's height around the middle, where the fill turns from white to green
 ECO_AVG_FONT_SIZE, ECO_AVG_Y = 22, 79  # the average's number, between the DMoji (to ~62 px) and the speed dial (from ~96)
 
 
@@ -33,7 +35,8 @@ class LongIndicator(Widget):
     self._should_draw = self._has_lead = False
     # eco dial: the speed dial's spot shows instant mpg on a ring, with a tick at trip A's average
     self._fuel = FuelTracker(ECO_WINDOW)
-    self._eco_fill = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
+    self._eco_mpg = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
+    self._eco_stopped = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)  # the average's number only shows when stopped
     self._eco_avg: float | None = None
     self._eco = False
     self._font = gui_app.font(FontWeight.SEMI_BOLD)
@@ -52,14 +55,15 @@ class LongIndicator(Widget):
     self._eco = ui_state.show_eco_dial and ui_state.started and ui_state.received_since_started('mazdaDebug')
     if not self._eco:
       self._fuel.reset()
-      self._eco_fill.x = 0.
+      self._eco_mpg.x = self._eco_stopped.x = 0.
       return
     md = ui_state.sm['mazdaDebug']
     now = rl.get_time()
     if ui_state.sm.updated['mazdaDebug']:
       self._fuel.update(now, md.fuelCounter, md.distanceCounter)
     mpg = instant_mpg(ui_state.sm['carState'].vEgo, self._fuel.lph(now))
-    self._eco_fill.update(0. if mpg is None else mpg / MPG_CAP)  # empty while stopped
+    self._eco_mpg.update(0. if mpg is None else mpg)  # empty while stopped
+    self._eco_stopped.update(ui_state.sm['carState'].vEgo < 0.3)
     self._eco_avg = trip_a_mpg(md.tripAvgRaw)
 
   def _render(self, rect: rl.Rectangle) -> None:
@@ -89,7 +93,7 @@ class LongIndicator(Widget):
     center = rl.Vector2(rect.x + rect.width / 2, rect.y + 120)
     inner, outer = ECO_RADIUS - ECO_THICKNESS, ECO_RADIUS
     rl.draw_ring(center, inner, outer, ECO_START, ECO_START + ECO_SWEEP, 48, rl.Color(255, 255, 255, round(255 * 0.25 * alpha)))
-    fill = min(max(self._eco_fill.x, 0.), 1.)
+    fill = min(max(self._eco_mpg.x / MPG_CAP, 0.), 1.)
     if fill > 1e-3:
       rl.draw_ring(center, inner, outer, ECO_START, ECO_START + ECO_SWEEP * fill, 48, rl.Color(255, 255, 255, round(255 * alpha)))
     if self._eco_avg is not None:
@@ -99,27 +103,30 @@ class LongIndicator(Widget):
       rl.draw_line_ex(p0, p1, 2, rl.Color(0, 255, 38, round(255 * alpha)))
 
   def _draw_eco_bar(self, rect: rl.Rectangle, alpha: float) -> None:
-    """a thin strip up the side panel's right edge, filled bottom up with instant mpg, ticked at trip A's average"""
+    """a thin strip up the side panel's right edge, filled bottom up with instant mpg: the middle line is trip A's
+    average and the top twice it, green while beating the average. The average's number shows only when stopped"""
     if alpha < 1e-2:
       return
     x = rect.x + rect.width - ECO_BAR_WIDTH - 2
     top, bottom = rect.y + ECO_BAR_MARGIN, rect.y + rect.height - ECO_BAR_MARGIN
     rl.draw_rectangle_rec(rl.Rectangle(x, top, ECO_BAR_WIDTH, bottom - top), rl.Color(255, 255, 255, round(255 * 0.25 * alpha)))
     white, green = rl.Color(255, 255, 255, round(255 * alpha)), rl.Color(0, 255, 38, round(255 * alpha))
-    fill = min(max(self._eco_fill.x, 0.), 1.)
+    # without an average yet (just after a trip A reset) fall back to the cluster's 0-80 scale
+    full = ECO_BAR_TOP * self._eco_avg if self._eco_avg is not None else MPG_CAP
+    fill = min(max(self._eco_mpg.x / full, 0.), 1.)
     if fill > 1e-3:
       h = (bottom - top) * fill
-      # green while beating trip A's average, eased over a few mpg so it doesn't flicker at the tick
-      better = 0. if self._eco_avg is None else min(max((fill * MPG_CAP - self._eco_avg) / ECO_BLEND_MPG + 0.5, 0.), 1.)
+      better = 0. if self._eco_avg is None else min(max((fill - 0.5) / ECO_BLEND + 0.5, 0.), 1.)
       rl.draw_rectangle_rec(rl.Rectangle(x, bottom - h, ECO_BAR_WIDTH, h), blend_colors(white, green, better))
     if self._eco_avg is not None:
-      y = bottom - (bottom - top) * min(self._eco_avg / MPG_CAP, 1.)
+      y = (top + bottom) / 2
       rl.draw_line_ex(rl.Vector2(x - 3, y), rl.Vector2(x + ECO_BAR_WIDTH + 1, y), 2, green)
-      # the average itself, steady enough to read, in the gap between the DMoji and the speed dial
-      text = f"{self._eco_avg:.0f}"
-      size = measure_text_cached(self._font, text, ECO_AVG_FONT_SIZE)
-      rl.draw_text_ex(self._font, text, rl.Vector2(x - 4 - size.x, rect.y + ECO_AVG_Y - size.y / 2), ECO_AVG_FONT_SIZE, 0,
-                      rl.Color(255, 255, 255, round(255 * 0.9 * alpha)))
+      number_alpha = 0.9 * alpha * self._eco_stopped.x
+      if number_alpha > 1e-2:
+        text = f"{self._eco_avg:.0f}"
+        size = measure_text_cached(self._font, text, ECO_AVG_FONT_SIZE)
+        rl.draw_text_ex(self._font, text, rl.Vector2(x - 4 - size.x, rect.y + ECO_AVG_Y - size.y / 2), ECO_AVG_FONT_SIZE, 0,
+                        rl.Color(255, 255, 255, round(255 * number_alpha)))
 
   @staticmethod
   def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
