@@ -15,7 +15,10 @@ struct BrakeLights @0x81c2f05a394cf4af {
   pressure @1 :Float32;  # brake pressure in the car's raw units, 0 when unknown
 }
 
-struct CustomReserved1 @0xaedffd8f31e7b55d {
+struct StockAcc @0xaedffd8f31e7b55d {
+  available @0 :Bool;  # whether the car reports its stock ACC command
+  active @1 :Bool;  # stock ACC is engaged
+  accelCmd @2 :Float32;  # m/s^2, what stock ACC is asking for
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {
