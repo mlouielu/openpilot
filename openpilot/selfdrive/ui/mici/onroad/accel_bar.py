@@ -48,7 +48,7 @@ class AccelBar(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     # fade out as torque nears its limit so the torque bar has all the attention
     torque_fade = float(np.interp(abs(self._torque), [0.75, 1.0], [1.0, 0.0]))
-    alpha = self._alpha_filter.update(not self._hidden) * (1 - self._status.weight(UIStatus.DISENGAGED)) * torque_fade
+    alpha = self._alpha_filter.update(not self._hidden and ui_state.show_accel_bar) * (1 - self._status.weight(UIStatus.DISENGAGED)) * torque_fade
     if alpha < 1e-2:
       return
 

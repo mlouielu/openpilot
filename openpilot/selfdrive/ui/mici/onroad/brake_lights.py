@@ -43,7 +43,7 @@ class BrakeLights(Widget):
       brake_on = ui_state.sm['brakeLights'].on
     else:
       brake_on = ui_state.received_since_started('carState') and ui_state.sm['carState'].brakePressed
-    self._alpha_filter.update(ui_state.started and brake_on)
+    self._alpha_filter.update(ui_state.started and ui_state.show_brake_lights and brake_on)
 
   def _render(self, rect: rl.Rectangle) -> None:
     alpha = self._alpha_filter.x

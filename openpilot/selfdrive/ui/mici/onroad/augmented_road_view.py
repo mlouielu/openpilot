@@ -263,8 +263,8 @@ class AugmentedRoadView(CameraView):
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
 
-    # Fade out bottom of overlays for looks, only while engaged so the camera stays clear otherwise
-    fade_alpha = 1 - self._status.weight(UIStatus.DISENGAGED)
+    # Fade out bottom of overlays for looks, with a clean view only while engaged so the camera stays clear otherwise
+    fade_alpha = 1 - self._status.weight(UIStatus.DISENGAGED) if ui_state.clean_disengaged_view else 1.0
     if fade_alpha > 1e-2:
       rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0,
                          rl.Color(255, 255, 255, round(255 * fade_alpha)))
