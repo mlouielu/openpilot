@@ -308,9 +308,9 @@ class HudRenderer(Widget):
     if alpha < 1e-2:
       return
 
-    # stopped, the speed reads 0 and says nothing: with the eco bar on, show trip A's average there instead
+    # stopped, the speed reads 0 and says nothing: show trip A's average there instead
     avg = None
-    if ui_state.eco_style and ui_state.received_since_started('mazdaDebug'):
+    if ui_state.show_stopped_mpg and ui_state.received_since_started('mazdaDebug'):
       avg = trip_a_mpg(ui_state.sm['mazdaDebug'].tripAvgRaw)
     stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
     if avg is not None:
