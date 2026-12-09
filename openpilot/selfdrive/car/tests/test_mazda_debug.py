@@ -36,6 +36,12 @@ class TestMazdaDebug(OpenpilotTestCase):
     assert (self.dbg.fuel_counter, self.dbg.distance_counter) == (0x35, 0x21)
     assert self.dbg.tank_raw == 0x2227
 
+  def test_range(self):
+    # 0x3d1 at the start and end of a 13.8 mi drive
+    for frame, miles in ((bytes([0, 0, 0, 0, 0, 0x3b, 0x5e, 0x19]), 87), (bytes([0, 0, 0, 0, 0, 0x3b, 0x26, 0x19]), 73)):
+      self.dbg.update(can((0x3d1, frame)))
+      assert self.dbg.range_mi == miles
+
   def test_trip_avg(self):
     self.dbg.update(can((0x4f3, bytes([0x24, 0x50, 0, 0, 0x03, 0xd1, 0x01, 0x60]))))  # 24.1 mpg in a drive
     assert self.dbg.trip_avg_raw == 977
@@ -54,7 +60,7 @@ class TestMazdaDebug(OpenpilotTestCase):
 
   def test_unknown_until_seen(self):
     assert (self.dbg.gear, self.dbg.fuel_left_l, self.dbg.fuel_counter, self.dbg.tank_raw, self.dbg.load_fd, self.dbg.load_167,
-            self.dbg.distance_counter, self.dbg.trip_avg_raw) == (-1, -1., -1, -1, -1, -1, -1, -1)
+            self.dbg.distance_counter, self.dbg.trip_avg_raw, self.dbg.range_mi) == (-1, -1., -1, -1, -1, -1, -1, -1, -1)
 
   def test_only_mazda_bus_0(self):
     self.dbg.update(can((FUEL_LEFT, bytes([0, 0, 44, 0, 0, 0, 0, 0])), src=2))

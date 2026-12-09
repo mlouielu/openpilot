@@ -75,7 +75,8 @@ class MazdaDebugOverlay(Widget):
     lines = [f"gear {gear:5s} {md.rpm:5.0f}rpm {rpm_kph}"]
     if md.fuelLeftL >= 0:
       lines.append(f"fuel {md.fuelLeftL:5.2f}L {md.fuelLeftL / TANK_L:4.0%} {md.fuelLeftL / L_PER_GAL:4.2f}gal")
-    lines.append(f"3d1  {bytes(md.rangeRaw).hex(' ')}")
+    if md.rangeMi >= 0:
+      lines.append(f"range {md.rangeMi:3d}mi")
     gph = lph / L_PER_GAL
     inst = f"{min(v_ego * MS_TO_MPH / gph, MPG_CAP):4.1f}mpg" if v_ego > 1 and gph > 1e-3 else \
            f"{MPG_CAP:4.1f}mpg" if v_ego > 1 else "  - mpg"

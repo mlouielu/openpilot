@@ -8,7 +8,7 @@ ENGINE_DATA = 514  # RPM 7|16 x0.25
 FUEL_LEFT = 0x4f6  # byte2 x 0.25 L, matched the gauge and the trip computer's mpg
 COUNTERS = 0x420  # 8 bit counters: byte2 fuel used ~0.2 mL each (1.5/s at idle, ~0 in fuel cut), byte1 distance ~0.2 m each
 TRIP_AVG = 0x4f3  # bytes 4-5: trip A's average, 0.01 L/100km, updated once a minute, 0xfffe after a reset
-RANGE = 0x3d1      # distance to empty, layout unknown, so the raw bytes
+RANGE = 0x3d1      # intel 50|9: distance to empty in miles, 1 step per mile driven (bits 0-1 of byte6 are something else)
 TANK_RAW = 0x43d   # bytes 2-3 fall and slosh like a raw tank sender
 RADAR_TRACKS = range(0x361, 0x365)  # like zoompilot: DIST_OBJ 7|12 x0.0625 m, ANG_OBJ 11|12 x0.015625 deg, RELV_OBJ 31|11 x0.0625 m/s
 RADAR_EMPTY = (4095, 2046, -16)
@@ -77,6 +77,11 @@ class MazdaDebug:
     return self.frames.get(RANGE, b"")
 
   @property
+  def range_mi(self) -> int:
+    d = self.frames.get(RANGE)
+    return (int.from_bytes(d, "little") >> 50) & 0x1FF if d else -1
+
+  @property
   def tank_raw(self) -> int:
     d = self.frames.get(TANK_RAW)
     return (d[2] << 8) | d[3] if d else -1
@@ -109,6 +114,7 @@ class MazdaDebug:
     msg.distanceCounter = self.distance_counter
     msg.tripAvgRaw = self.trip_avg_raw
     msg.rangeRaw = self.range_raw
+    msg.rangeMi = self.range_mi
     msg.tankRaw = self.tank_raw
     msg.loadFd = self.load_fd
     msg.load167 = self.load_167
