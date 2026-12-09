@@ -8,6 +8,12 @@ SEGMENT_LENGTH = 60
 def is_cabin_file(fn: str) -> bool:
   return os.path.basename(fn).startswith("dcamera")
 
+# kept on the device, never uploaded
+LOCAL_ONLY_FILES = ("audio.ts",)
+
+def is_local_only_file(fn: str) -> bool:
+  return os.path.basename(fn) in LOCAL_ONLY_FILES
+
 def get_available_percent(default: float) -> float:
   try:
     statvfs = os.statvfs(Paths.log_root())
