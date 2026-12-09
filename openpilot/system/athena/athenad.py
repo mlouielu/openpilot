@@ -43,7 +43,7 @@ from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware import HARDWARE, PC
-from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH
+from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH, is_cabin_file
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
@@ -272,6 +272,10 @@ def jsonrpc_handler(end_event: threading.Event) -> None:
       send_queue_push(json.dumps({"error": str(e)}), SEND_PRIORITY_HIGH)
 
 
+def cabin_requests_blocked() -> bool:
+  return Params().get_bool("BlockCabinRequest")
+
+
 def finish_upload(tid: int) -> None:
   cur_upload_items[tid] = None
   UploadQueueCache.cache(upload_queue)
@@ -329,6 +333,12 @@ def upload_handler(end_event: threading.Event) -> None:
       age = datetime.now() - datetime.fromtimestamp(item.created_at / 1000)
       if age.total_seconds() > MAX_AGE:
         cloudlog.event("athena.upload_handler.expired", item=item, error=True)
+        finish_upload(tid)
+        continue
+
+      # also drops cabin files queued before blocking was turned on
+      if is_cabin_file(item.path) and cabin_requests_blocked():
+        cloudlog.event("athena.upload_handler.cabin_blocked", fn=item.path)
         finish_upload(tid)
         continue
 
@@ -542,6 +552,11 @@ class VideoClips:
         time.sleep(1)
         continue
       clip = queued[0]
+      if is_cabin_file(clip.camera) and cabin_requests_blocked():  # requested before blocking was turned on
+        with self._locked(), suppress(FileNotFoundError):
+          os.unlink(self._request_path(clip.filename))
+        cloudlog.event("athena.video_clip.cabin_blocked", filename=clip.filename)
+        continue
       temporary_path = os.path.join(self.clip_path, f".{clip.filename}")
       output_path = os.path.join(self.clip_path, clip.filename)
       try:
@@ -593,6 +608,7 @@ class VideoClips:
 
   def _available_ranges(self, route: str) -> dict:
     cameras: dict[str, list[int]] = {}
+    block_cabin = cabin_requests_blocked()
     try:
       with os.scandir(Paths.log_root()) as entries:
         for entry in entries:
@@ -601,7 +617,7 @@ class VideoClips:
             continue
           with os.scandir(entry.path) as files:
             for camera in files:
-              if camera.is_file() and camera.name.endswith("camera.hevc"):
+              if camera.is_file() and camera.name.endswith("camera.hevc") and not (block_cabin and is_cabin_file(camera.name)):
                 cameras.setdefault(camera.name, []).append(int(segment))
     except OSError:
       return {}
@@ -624,6 +640,7 @@ class VideoClips:
     camera = clip["camera"]
     filename = clip["filename"]
     assert camera == os.path.basename(camera) and camera.endswith("camera.hevc"), "invalid camera filename"
+    assert not (is_cabin_file(camera) and cabin_requests_blocked()), "cabin camera clips are blocked"
     assert filename == os.path.basename(filename), "invalid filename"
     request = self.Clip(route_name, camera, source_start_time, source_end_time, clip["bitrate"], clip["speedup"],
                         filename, datetime.now().timestamp())
@@ -692,7 +709,13 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
 
   items: list[UploadItemDict] = []
   failed: list[str] = []
+  blocked: list[str] = []
+  block_cabin = cabin_requests_blocked()
   for file in files:
+    if block_cabin and is_cabin_file(file.fn):
+      blocked.append(file.fn)
+      continue
+
     path = os.path.join(Paths.log_root(), file.fn)
     if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):
       failed.append(file.fn)
@@ -723,6 +746,9 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   if failed:
     cloudlog.event("athena.uploadFilesToUrls.failed", failed=failed, error=True)
     resp["failed"] = failed
+  if blocked:
+    cloudlog.event("athena.uploadFilesToUrls.cabin_blocked", blocked=blocked)
+    resp["blocked"] = blocked
 
   return resp
 

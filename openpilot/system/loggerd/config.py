@@ -5,6 +5,9 @@ from openpilot.common.hardware.hw import Paths
 CAMERA_FPS = 20
 SEGMENT_LENGTH = 60
 
+def is_cabin_file(fn: str) -> bool:
+  return os.path.basename(fn).startswith("dcamera")
+
 def get_available_percent(default: float) -> float:
   try:
     statvfs = os.statvfs(Paths.log_root())
