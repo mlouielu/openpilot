@@ -333,6 +333,27 @@ class TestAthenadMethods(OpenpilotTestCase):
     not_exists_resp = dispatcher["uploadFileToUrl"]("does_not_exist.zst", "http://localhost:1238", {})
     assert not_exists_resp == {'enqueued': 0, 'items': [], 'failed': ['does_not_exist.zst']}
 
+  def test_upload_file_to_url_local_only(self, host):
+    self._create_file('audio.ts')
+
+    resp = dispatcher["uploadFileToUrl"]("audio.ts", f"{host}/audio.ts", {})
+    assert resp == {'enqueued': 0, 'items': [], 'blocked': ['audio.ts']}
+    assert athenad.upload_queue.qsize() == 0
+
+  @with_upload_handler
+  def test_upload_handler_local_only(self, mocker, host):
+    """A local only file queued before it was blocked is dropped, not uploaded"""
+    mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
+    fn = self._create_file('audio.ts')
+    item = athenad.UploadItem(path=fn, url=f"{host}/audio.ts", headers={}, created_at=int(time.time()*1000), id='', allow_cellular=True)  # noqa: TID251
+
+    athenad.upload_queue.put_nowait(item)
+    self._wait_for_upload()
+    time.sleep(0.1)
+
+    assert athenad.upload_queue.qsize() == 0
+    mock_put.assert_not_called()
+
   @with_upload_handler
   def test_upload_handler(self, host):
     fn = self._create_file('qlog.zst')
