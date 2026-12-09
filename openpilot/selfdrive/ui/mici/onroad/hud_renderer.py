@@ -36,6 +36,7 @@ class FontSizes:
   max_speed: int = 36
   set_speed: int = 112
   personality: int = 72
+  mpg_decimal: int = 44
 
 
 FONT_SIZES = FontSizes()
@@ -76,6 +77,20 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * alpha)), True)
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
+
+
+def _draw_fuel_pump(pos: rl.Vector2, h: float, alpha: float) -> None:
+  """a small fuel pump h tall at pos (top left): body with a window, hose and nozzle, shadowed like the text"""
+  w = h * 0.55
+  for (dx, dy), color in (((0, SHADOW_OFFSET), rl.Color(0, 0, 0, round(255 * 0.5 * alpha))),
+                          ((0, 0), rl.Color(255, 255, 255, round(255 * 0.9 * alpha)))):
+    x, y = pos.x + dx, pos.y + dy
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.25, 4, color)  # body
+    rl.draw_line_ex(rl.Vector2(x + w, y + h * 0.3), rl.Vector2(x + w + h * 0.22, y + h * 0.42), max(2., h * 0.08), color)  # hose
+    rl.draw_line_ex(rl.Vector2(x + w + h * 0.22, y + h * 0.42), rl.Vector2(x + w + h * 0.22, y + h * 0.8), max(2., h * 0.08), color)
+    rl.draw_rectangle_rec(rl.Rectangle(x + w + h * 0.12, y + h * 0.1, h * 0.16, h * 0.22), color)  # nozzle
+  # the window, cut out of the body
+  rl.draw_rectangle_rec(rl.Rectangle(pos.x + w * 0.2, pos.y + h * 0.15, w * 0.6, h * 0.28), rl.Color(0, 0, 0, round(255 * 0.6 * alpha)))
 
 
 class HudRenderer(Widget):
@@ -285,8 +300,18 @@ class HudRenderer(Widget):
 
     speed_text = str(round(self.speed))
     unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
-    for value, unit, a in ((speed_text, unit_text, alpha * (1 - stopped)), (f"{self._stopped_mpg:.0f}", "mpg", alpha * stopped)):
-      if a < 1e-2:
-        continue
-      _draw_text(self._font_display, value, rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4), FONT_SIZES.current_speed, a, rect)
-      _draw_text(self._font_semi_bold, unit, rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4), FONT_SIZES.speed_unit, a, rect)
+    value_pos = rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4)
+    unit_pos = rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4)
+    if (a := alpha * (1 - stopped)) > 1e-2:
+      _draw_text(self._font_display, speed_text, value_pos, FONT_SIZES.current_speed, a, rect)
+      _draw_text(self._font_semi_bold, unit_text, unit_pos, FONT_SIZES.speed_unit, a, rect)
+    if (a := alpha * stopped) > 1e-2:
+      # a small decimal and a fuel pump before the unit, so it can't pass for the speed
+      whole, decimal = f"{self._stopped_mpg:.1f}".split(".")
+      _draw_text(self._font_display, whole, value_pos, FONT_SIZES.current_speed, a, rect)
+      whole_w = measure_text_cached(self._font_display, whole, FONT_SIZES.current_speed).x
+      _draw_text(self._font_semi_bold, f".{decimal}", rl.Vector2(value_pos.x + whole_w + 2, value_pos.y + FONT_SIZES.current_speed * 0.5),
+                 FONT_SIZES.mpg_decimal, a, rect)
+      _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + 7), FONT_SIZES.speed_unit * 0.65, a)
+      _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + FONT_SIZES.speed_unit * 0.65 + 6, unit_pos.y),
+                 FONT_SIZES.speed_unit, a, rect)
