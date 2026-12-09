@@ -16,6 +16,7 @@ from openpilot.common.utils import get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware.hw import Paths
+from openpilot.system.loggerd.config import is_cabin_file
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
 
@@ -88,6 +89,7 @@ class Uploader:
   def list_upload_files(self, metered: bool) -> Iterator[tuple[str, str, str]]:
     r = self.params.get("AthenadRecentlyViewedRoutes")
     requested_routes = [] if r is None else [route for route in r.split(",") if route]
+    block_cabin = self.params.get_bool("BlockCabinUpload")
 
     for logdir in listdir_by_creation(self.root):
       path = os.path.join(self.root, logdir)
@@ -111,6 +113,9 @@ class Uploader:
           # deleter could have deleted, so skip
           continue
         if is_uploaded:
+          continue
+
+        if block_cabin and is_cabin_file(name):
           continue
 
         # limit uploading on metered connections
