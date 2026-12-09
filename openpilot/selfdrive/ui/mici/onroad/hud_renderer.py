@@ -29,6 +29,8 @@ WHEEL_ORANGE = rl.Color(255, 115, 0, 255)
 
 @dataclass(frozen=True)
 class FontSizes:
+  current_speed: int = 112
+  speed_unit: int = 36
   max_speed: int = 36
   set_speed: int = 112
   personality: int = 72
@@ -110,6 +112,8 @@ class HudRenderer(Widget):
 
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._set_speed_alpha = 0.0
+    self._current_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._current_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
@@ -126,7 +130,7 @@ class HudRenderer(Widget):
 
   def drawing_top_icons(self) -> bool:
     # whether we're drawing any top icons currently
-    return bool(self._set_speed_alpha > 1e-2)
+    return bool(max(self._set_speed_alpha, self._current_speed_alpha) > 1e-2)
 
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
@@ -171,6 +175,9 @@ class HudRenderer(Widget):
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)
+
+    if ui_state.show_vehicle_speed:
+      self._draw_current_speed(rect)
 
     self._draw_model_source(rect)
 
@@ -248,3 +255,18 @@ class HudRenderer(Widget):
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
     _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
+
+  def _draw_current_speed(self, rect: rl.Rectangle) -> None:
+    """Draw the current vehicle speed and unit in the set speed's spot, swapping out while the set speed or personality shows."""
+    showing_set_speed = self.is_cruise_set and 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE
+    alpha = self._current_speed_alpha_filter.update(self._can_draw_top_icons and not showing_set_speed)
+    if self.is_cruise_set:
+      alpha *= 1 - self._set_speed_alpha
+    self._current_speed_alpha = alpha
+    if alpha < 1e-2:
+      return
+
+    speed_text = str(round(self.speed))
+    unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
+    _draw_text(self._font_display, speed_text, rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4), FONT_SIZES.current_speed, alpha, rect)
+    _draw_text(self._font_semi_bold, unit_text, rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4), FONT_SIZES.speed_unit, alpha, rect)
