@@ -77,6 +77,7 @@ class UIState:
         "testJoystick",
         "rawAudioData",
         "brakeLights",
+        "stockAcc",
       ]
     )
 

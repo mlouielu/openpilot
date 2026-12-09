@@ -37,6 +37,8 @@ class AccelBar(Widget):
   def _update_state(self):
     if ui_state.has_longitudinal_control:
       accel = ui_state.sm['carControl'].actuators.accel
+    elif ui_state.received_since_started('stockAcc') and ui_state.sm['stockAcc'].available:
+      accel = ui_state.sm['stockAcc'].accelCmd
     else:
       # stock ACC doesn't share its command, so show the acceleration it produces
       accel = ui_state.sm['carState'].aEgo
