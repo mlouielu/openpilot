@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui import widgets
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import FirstOrderFilter
 
@@ -81,6 +82,11 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * alpha)), True)
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
+  if widgets.DEBUG:
+    # the text's box, and in green where we think its baseline is
+    box = measure_text_cached(font, text, size)
+    rl.draw_rectangle_lines_ex(rl.Rectangle(pos.x, pos.y, box.x, box.y), 1, rl.RED)
+    rl.draw_line_ex(rl.Vector2(pos.x, pos.y + INTER_BASELINE * size), rl.Vector2(pos.x + box.x, pos.y + INTER_BASELINE * size), 1, rl.GREEN)
 
 
 def _draw_fuel_pump(pos: rl.Vector2, h: float, alpha: float) -> None:
@@ -95,6 +101,8 @@ def _draw_fuel_pump(pos: rl.Vector2, h: float, alpha: float) -> None:
     rl.draw_rectangle_rec(rl.Rectangle(x + w + h * 0.12, y + h * 0.1, h * 0.16, h * 0.22), color)  # nozzle
   # the window, cut out of the body
   rl.draw_rectangle_rec(rl.Rectangle(pos.x + w * 0.2, pos.y + h * 0.15, w * 0.6, h * 0.28), rl.Color(0, 0, 0, round(255 * 0.6 * alpha)))
+  if widgets.DEBUG:
+    rl.draw_rectangle_lines_ex(rl.Rectangle(pos.x, pos.y, w + h * 0.3, h), 1, rl.RED)
 
 
 class HudRenderer(Widget):
