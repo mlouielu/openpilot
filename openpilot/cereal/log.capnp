@@ -2657,7 +2657,7 @@ struct Event {
     brakeLights @107 :Custom.BrakeLights;
     stockAcc @108 :Custom.StockAcc;
     customReserved2 @109 :Custom.CustomReserved2;
-    customReserved3 @110 :Custom.CustomReserved3;
+    mazdaFuel @110 :Custom.MazdaFuel;
     customReserved4 @111 :Custom.CustomReserved4;
     customReserved5 @112 :Custom.CustomReserved5;
     customReserved6 @113 :Custom.CustomReserved6;
