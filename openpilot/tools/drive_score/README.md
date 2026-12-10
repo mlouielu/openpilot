@@ -11,9 +11,13 @@ tools/drive_score/drive_score.py '<dongle>|<route>' --all --json out.json
 tools/drive_score/drive_score.py /data/media/0/realdata/0000000b--9ff6d3db7d
 tools/drive_score/drive_score.py realdata/0000000b--9ff6d3db7d--3 realdata/0000000b--9ff6d3db7d--4
 tools/drive_score/drive_score.py ~/logs/rlog.zst
+
+# pool many drives: a whole realdata folder, or several routes
+tools/drive_score/drive_score.py /data/media/0/realdata
+tools/drive_score/drive_score.py realdata/0000000b--9ff6d3db7d realdata/0000000c--3878ae2489
 ```
 
-Directories can be one segment, a route's segments ('<route>--<n>/' or numbered '<route>/<n>/' folders), or log files side by side ('<route>--<n>--rlog.zst'); for each segment the rlog is used if there is one, otherwise the qlog. Each run scores one route, because log times restart with every drive.
+Directories can be one segment, a route's segments ('<route>--<n>/' or numbered '<route>/<n>/' folders), or log files side by side ('<route>--<n>--rlog.zst'); for each segment the rlog is used if there is one, otherwise the qlog. Several routes are pooled. Each route is analysed on its own, because log times restart with every drive, and then all events and following-distance samples are combined into one report. The report includes a per-route score table and shows the route next to each listed event. A route that can't be read is skipped with a warning.
 
 ## Indicators
 

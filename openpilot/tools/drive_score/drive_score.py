@@ -112,12 +112,12 @@ def find_logs(path):
 
 
 def resolve(identifiers):
-  """Expand local files and directories into log files; pass route names and URLs through to LogReader.
+  """{route: [log files or identifier]}: local files and directories grouped by route, route names and URLs passed through.
 
-  A directory can be one segment, a route's segments, or a whole realdata folder; '<dir>/<route>'
-  picks one route out of a folder holding several.
+  A directory can be one segment, a route's segments, or a whole realdata folder of many routes;
+  '<dir>/<route>' picks one route out of a folder holding several.
   """
-  out = []
+  routes = defaultdict(list)
   for ident in identifiers:
     path = Path(ident).expanduser()
     if path.exists():
@@ -125,22 +125,19 @@ def resolve(identifiers):
     elif path.parent.is_dir():
       logs = [f for f in find_logs(path.parent) if segment_of(f)[0] == path.name]
     else:
-      out.append(ident)
+      routes[ident].append(ident)
       continue
     if not logs:
       raise SystemExit(f"no rlog or qlog found under {ident}")
-    out.extend(logs)
-
-  # log times restart every drive, so one run can only cover one route
-  routes = sorted({segment_of(p)[0] for p in out if isinstance(p, Path)})
-  if len(routes) > 1:
-    raise SystemExit("logs span several routes, pick one, e.g. '<dir>/<route>':\n  " + "\n  ".join(routes))
-  return [str(p) for p in out]
+    for log in logs:
+      routes[segment_of(log)[0]].append(str(log))
+  # dedupe if a segment was given twice, keeping order
+  return {route: list(dict.fromkeys(logs)) for route, logs in sorted(routes.items())}
 
 
-def load(route, jobs):
-  lr = LogReader(resolve(route), default_mode=ReadMode.AUTO)
-  parts = lr.run_across_segments(jobs, extract, desc='reading')
+def load(logs, jobs, desc):
+  lr = LogReader(logs, default_mode=ReadMode.AUTO)
+  parts = lr.run_across_segments(jobs, extract, desc=desc)
   CP = next((cp for _, cp in parts if cp is not None), None)
   series = {}
   for key in {k for s, _ in parts for k in s}:
@@ -257,27 +254,12 @@ def event(drive, kind, s, e, actor, metrics, **info):
 
 
 def following(drive):
-  """Time headway to the lead car, and close calls by time to collision."""
+  """Samples spent behind a lead car (headway, gap, road, driver), and close calls by time to collision."""
   mask = drive.valid & drive.lead & (drive.v > FOLLOW_MIN_SPEED) & (drive.d_rel > 0) & (drive.d_rel < 150)
   headway = np.where(mask, drive.d_rel / np.maximum(drive.v, 0.1), np.inf)
   closing = drive.v - drive.v_lead
   ttc = np.where(mask & (closing > 0.5), drive.d_rel / np.maximum(closing, 0.5), np.inf)
-
-  summary = defaultdict(dict)
-  for road in ROADS:
-    road_mask = mask if road == 'combined' else mask & (drive.road == road)
-    for actor in np.unique(drive.long_actor[road_mask]):
-      m = road_mask & (drive.long_actor == actor)
-      hw = headway[m]
-      summary[road][str(actor)] = {
-        'time_following_s': round(float(m.sum() * DT), 1),
-        'median_headway_s': round(float(np.median(hw)), 2),
-        'p10_headway_s': round(float(np.percentile(hw, 10)), 2),
-        'pct_below_1s': round(float(np.mean(hw < 1.0) * 100), 1),
-        'pct_below_2s': round(float(np.mean(hw < 2.0) * 100), 1),
-        'median_gap_m': round(float(np.median(drive.d_rel[m])), 1),
-        'score': round(float(np.mean([grade(h, *LIMITS['headway_s']) for h in hw])), 1),
-      }
+  samples = {'headway': headway[mask], 'gap': drive.d_rel[mask], 'road': drive.road[mask], 'actor': drive.long_actor[mask]}
 
   close_calls = []
   for s, e in runs(ttc < CLOSE_CALL_TTC, max_gap=int(1 / DT)):
@@ -288,7 +270,27 @@ def following(drive):
                         'actor': majority(drive.long_actor[s:e]),
                         'min_ttc_s': round(float(ttc[i]), 2), 'gap_m': round(float(drive.d_rel[i]), 1),
                         'speed_mph': round(float(drive.v[i] * MPH), 1), 'headway_s': round(float(headway[i]), 2)})
-  return dict(summary), close_calls
+  return samples, close_calls
+
+
+def following_summary(samples):
+  """{road: {actor: stats}} from following samples, possibly pooled over several routes."""
+  summary = defaultdict(dict)
+  for road in ROADS:
+    road_mask = np.ones_like(samples['headway'], dtype=bool) if road == 'combined' else samples['road'] == road
+    for actor in np.unique(samples['actor'][road_mask]):
+      m = road_mask & (samples['actor'] == actor)
+      hw = samples['headway'][m]
+      summary[road][str(actor)] = {
+        'time_following_s': round(float(m.sum() * DT), 1),
+        'median_headway_s': round(float(np.median(hw)), 2),
+        'p10_headway_s': round(float(np.percentile(hw, 10)), 2),
+        'pct_below_1s': round(float(np.mean(hw < 1.0) * 100), 1),
+        'pct_below_2s': round(float(np.mean(hw < 2.0) * 100), 1),
+        'median_gap_m': round(float(np.median(samples['gap'][m])), 1),
+        'score': round(float(np.mean(np.clip((LIMITS['headway_s'][1] - hw) / (LIMITS['headway_s'][1] - LIMITS['headway_s'][0]), 0, 1)) * 100), 1),
+      }
+  return dict(summary)
 
 
 def turns(drive):
@@ -409,12 +411,13 @@ def print_events(title, events, metrics, show_all, worst):
                   [np.median([e[m] for e in evs if e[m] is not None]) if any(e[m] is not None for e in evs) else '-' for m in metrics])
   print(tabulate(rows, headers=['road', 'driver', 'count', 'score'] + [f"median {m}" for m in metrics], floatfmt='.2f'))
 
-  listed = sorted(events, key=lambda e: e['time']) if show_all else sorted(events, key=lambda e: e['score'])[:worst]
+  listed = sorted(events, key=lambda e: (e['route'], e['time'])) if show_all else sorted(events, key=lambda e: e['score'])[:worst]
   if listed:
     print(f"\n  {'all' if show_all else 'worst'} events:")
-    extra = [k for k in listed[0] if k not in ('kind', 'time', 'duration', 'road', 'actor', 'score', *metrics)]
-    rows = [[fmt_time(e['time']), e['kind'], e['road'], e['actor'], e['score']] + [e[m] for m in metrics] + [e[k] for k in extra] for e in listed]
-    print(tabulate(rows, headers=['time', 'kind', 'road', 'driver', 'score', *metrics, *extra], floatfmt='.2f'))
+    base = ['route'] * (len({e['route'] for e in events}) > 1) + ['kind', 'road', 'actor', 'score']
+    extra = [k for k in listed[0] if k not in ('route', 'kind', 'time', 'duration', 'road', 'actor', 'score', *metrics)]
+    rows = [[fmt_time(e['time'])] + [e[k] for k in base + metrics + extra] for e in listed]
+    print(tabulate(rows, headers=['time', *[{'actor': 'driver'}.get(k, k) for k in base], *metrics, *extra], floatfmt='.2f'))
 
 
 def overall(results):
@@ -423,42 +426,84 @@ def overall(results):
   for road, by_actor in results['following'].items():
     for actor, s in by_actor.items():
       categories[road][actor].append(s['score'])
-  for key in ('city_turns', 'curves', 'lane_changes', 'stops'):
+  for key in EVENT_KEYS:
     for road, by_actor in group(results[key]).items():
       for actor, evs in by_actor.items():
         categories[road][actor].append(np.mean([e['score'] for e in evs]))
   return {road: {a: round(float(np.mean(s)), 1) for a, s in sorted(categories[road].items())} for road in ROADS if road in categories}
 
 
-def main():
-  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument('route', nargs='+', help="'<dongle>|<route>[/2:5]', log files, segment dirs, or '<dir>/<route>' for its local segments")
-  parser.add_argument('-j', '--jobs', type=int, default=8, help='parallel segment readers')
-  parser.add_argument('--all', action='store_true', help='list every event, not just the worst')
-  parser.add_argument('--worst', type=int, default=5, help='worst events to list per category')
-  parser.add_argument('--json', help='also write the full results to this file')
-  args = parser.parse_args()
+EVENT_KEYS = ('city_turns', 'curves', 'lane_changes', 'stops')
 
-  series, CP = load(args.route, args.jobs)
-  if 'carState' not in series:
-    raise SystemExit('no carState in these logs')
-  drive = Drive(series, CP)
 
-  follow_summary, close_calls = following(drive)
+def score_route(route, drive):
+  """Events and following samples of one route, every event tagged with the route."""
+  samples, close_calls = following(drive)
   turn_events = turns(drive)
   results = {
-    'route': ' '.join(args.route),
-    'duration_s': round(len(drive.t) * DT, 1),
-    'yaw_source': drive.yaw_source,
-    'following': follow_summary,
     'close_calls': close_calls,
     'city_turns': [e for e in turn_events if e['kind'] == 'city turn'],
     'curves': [e for e in turn_events if e['kind'] == 'curve'],
     'lane_changes': lane_changes(drive),
     'stops': stops(drive),
   }
+  for key in ('close_calls', *EVENT_KEYS):
+    results[key] = [{'route': route, **e} for e in results[key]]
+  results['following'] = following_summary(samples)
+  return results, samples
 
-  print(f"\n{results['route']}: {results['duration_s'] / 60:.1f} min, yaw rate from {drive.yaw_source}")
+
+def pool(per_route):
+  """Merge per-route results; following stats are recomputed over all routes' samples."""
+  results = {key: [e for r, _ in per_route for e in r[key]] for key in ('close_calls', *EVENT_KEYS)}
+  samples = {k: np.concatenate([s[k] for _, s in per_route]) for k in per_route[0][1]}
+  results['following'] = following_summary(samples)
+  return results
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument('route', nargs='+', help="'<dongle>|<route>[/2:5]', log files, segment dirs, or a folder of routes to pool")
+  parser.add_argument('-j', '--jobs', type=int, default=8, help='parallel segment readers')
+  parser.add_argument('--all', action='store_true', help='list every event, not just the worst')
+  parser.add_argument('--worst', type=int, default=5, help='worst events to list per category')
+  parser.add_argument('--json', help='also write the full results to this file')
+  args = parser.parse_args()
+
+  # each route is scored on its own (log times restart every drive), then everything is pooled
+  per_route, route_info = [], []
+  for route, logs in resolve(args.route).items():
+    try:
+      series, CP = load(logs, args.jobs, route)
+      if 'carState' not in series or len(series['carState']) < 100:
+        print(f"skipping {route}: no driving in these logs")
+        continue
+      drive = Drive(series, CP)
+    except Exception as e:  # one unreadable route shouldn't sink the rest
+      print(f"skipping {route}: {type(e).__name__}: {e}")
+      continue
+    r, samples = score_route(route, drive)
+    per_route.append((r, samples))
+    route_info.append({'route': route, 'segments': len(logs), 'duration_s': round(len(drive.t) * DT, 1),
+                       'yaw_source': drive.yaw_source, 'overall': overall(r)})
+  if not per_route:
+    raise SystemExit('no routes could be scored')
+
+  results = {'routes': route_info, **pool(per_route)}
+  total_min = sum(r['duration_s'] for r in route_info) / 60
+  print(f"\n{len(route_info)} route{'s' * (len(route_info) > 1)}, {total_min:.1f} min")
+
+  if len(route_info) > 1:
+    print("\n== Per route (combined road score) ==")
+    actors = sorted({a for r in route_info for a in r['overall'].get('combined', {})})
+    print(tabulate([[r['route'], r['duration_s'] / 60, *[r['overall'].get('combined', {}).get(a, '-') for a in actors]] for r in route_info],
+                   headers=['route', 'min', *actors], floatfmt='.1f'))
+  else:
+    print(f"yaw rate from {route_info[0]['yaw_source']}")
+
+  follow_summary, close_calls = results['following'], results['close_calls']
+  if len(route_info) == 1:
+    close_calls = [{k: v for k, v in c.items() if k != 'route'} for c in close_calls]
 
   print("\n== Following distance ==")
   if follow_summary:
@@ -469,9 +514,10 @@ def main():
     print("  no lead car followed")
   if close_calls:
     print(f"\n  close calls (TTC < {CLOSE_CALL_TTC:.0f} s):")
-    print(tabulate([[fmt_time(c['time']), *list(c.values())[1:]] for c in close_calls], headers=['time', *list(close_calls[0])[1:]], floatfmt='.2f'))
+    cols = [k for k in close_calls[0] if k != 'time']
+    print(tabulate([[fmt_time(c['time']), *[c[k] for k in cols]] for c in close_calls], headers=['time', *cols], floatfmt='.2f'))
 
-  for title, key in (('City turns', 'city_turns'), ('Curves', 'curves'), ('Lane changes', 'lane_changes'), ('Stops', 'stops')):
+  for title, key in zip(('City turns', 'Curves', 'Lane changes', 'Stops'), EVENT_KEYS, strict=True):
     events = results[key]
     kind = events[0]['kind'] if events else None
     metrics = list(LIMITS[kind]) if kind else []
