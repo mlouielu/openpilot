@@ -89,6 +89,16 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
 
 
+def _draw_trip_badge(font: rl.Font, letter: str, pos: rl.Vector2, h: float, alpha: float) -> None:
+  """letter in a rounded square h tall at pos (top left), like the cluster's trip A, shadowed like the text"""
+  size = round(h * 0.7)
+  text = measure_text_cached(font, letter, size)
+  for (dx, dy), color in (((0, SHADOW_OFFSET), rl.Color(0, 0, 0, round(255 * 0.5 * alpha))),
+                          ((0, 0), rl.Color(255, 255, 255, round(255 * 0.9 * alpha)))):
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(pos.x + dx, pos.y + dy, h, h), 0.3, 8, max(2., h * 0.1), color)
+    rl.draw_text_ex(font, letter, rl.Vector2(pos.x + dx + (h - text.x) / 2, pos.y + dy + (h - text.y) / 2), size, 0, color)
+
+
 def _draw_fuel_pump(pos: rl.Vector2, h: float, alpha: float) -> None:
   """a small fuel pump h tall at pos (top left): body with a window, hose and nozzle, shadowed like the text"""
   w = h * 0.55
@@ -143,6 +153,7 @@ class HudRenderer(Widget):
     self._current_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._stopped_mpg_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
     self._stopped_mpg = 0.
+    self._stopped_mpg_field: str | None = None
     self._current_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
@@ -307,7 +318,7 @@ class HudRenderer(Widget):
       avg = getattr(ui_state.sm['mazdaFuel'], field) or None  # 0: no average yet
     stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
     if avg is not None:
-      self._stopped_mpg = avg
+      self._stopped_mpg, self._stopped_mpg_field = avg, field
 
     speed_text = str(round(self.speed))
     unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
@@ -331,5 +342,9 @@ class HudRenderer(Widget):
       decimal_x = dot_ink_end + MPG_DECIMAL_GAP - INTER_SEMI_BOLD_DIGIT_LSB[decimal] * small
       _draw_text(self._font_semi_bold, decimal, rl.Vector2(decimal_x, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
       pump_h = FONT_SIZES.speed_unit * FUEL_PUMP_SIZE
-      _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + INTER_BASELINE * FONT_SIZES.speed_unit - pump_h), pump_h, a)
+      icon_pos = rl.Vector2(unit_pos.x, unit_pos.y + INTER_BASELINE * FONT_SIZES.speed_unit - pump_h)
+      if self._stopped_mpg_field == 'tripAvgMpg':
+        _draw_trip_badge(self._font_bold, "A", icon_pos, pump_h, a)
+      else:
+        _draw_fuel_pump(icon_pos, pump_h, a)
       _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + pump_h + 6, unit_pos.y), FONT_SIZES.speed_unit, a, rect)
