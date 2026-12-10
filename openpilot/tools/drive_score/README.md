@@ -1,0 +1,29 @@
+# Drive Score
+
+Scores how safely and smoothly a route was driven, from its logs. Each event is credited to whoever was in control: `human`, `openpilot`, or `stock ACC` (cruise on with car longitudinal), so mixed drives are scored per driver.
+
+```sh
+tools/drive_score/drive_score.py '<dongle>|<route>'            # whole route, rlogs (falls back to qlogs)
+tools/drive_score/drive_score.py '<dongle>|<route>/2:6'        # segments 2-5
+tools/drive_score/drive_score.py '<dongle>|<route>' --all --json out.json
+```
+
+## Indicators
+
+| category | detection | metrics (good → bad) |
+|---|---|---|
+| Following distance | lead car present above 5 m/s | time headway, 2.0 → 0.8 s; % time under 1 s / 2 s; gap in m; close calls with TTC < 3 s |
+| City turns | heading change ≥ 60° at mean speed < 40 km/h | peak lateral accel 2.0 → 3.5 m/s², lateral jerk 1.5 → 4.0 m/s³, longitudinal jerk mid-turn 1.5 → 4.0 m/s³ |
+| Curves | other heading changes ≥ 30° | lateral accel 1.5 → 3.0, lateral jerk 1.0 → 3.0, longitudinal jerk 1.0 → 3.0 |
+| Lane changes | model lane lines jump a lane width above 43 km/h, no turn | lateral accel above the road's curvature 0.8 → 2.0, lateral jerk 1.0 → 3.0, blinker before crossing 2.0 → 0 s |
+| Stops | standstill after ≥ 5 m/s | peak decel 2.0 → 4.0 m/s², decel in the last 0.5 s 0.8 → 2.5, jerk around the stop 2.0 → 6.0 m/s³ |
+
+Each metric is graded 100 at "good" and 0 at "bad", linear between; an event scores the mean of its grades, and the overall score is the mean of the categories. Thresholds live in `LIMITS` at the top of the script.
+
+## Signals
+
+- Lateral acceleration is `vEgo × yaw rate`, with yaw rate from `deviceMotion` (IMU-backed pose). It's less sensitive to device mounting angle and gravity on banked roads than the raw `accelerationDevice.y`. Without `deviceMotion` (e.g. qlogs) it falls back to a kinematic bicycle model on steering angle.
+- Longitudinal acceleration is `carState.aEgo`, and jerk is its derivative after 0.3 s smoothing.
+- Following distance uses `radarState.leadOne`, which radarless cars fill from the vision model.
+- Lane changes use `modelV2` lane lines. Without them, any blinker use above 43 km/h counts as a lane change.
+- Times in the event lists are seconds from the first segment loaded.
