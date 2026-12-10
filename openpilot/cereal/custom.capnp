@@ -26,6 +26,7 @@ struct CustomReserved2 @0xf35cc4560bbf6ec2 {
 
 struct MazdaFuel @0xda96579883444c35 {
   tripAvgMpg @0 :Float32;  # the cluster's trip A average (0x4f3 bytes 4-5), updated once a minute, 0 when it has none
+  driveAvgMpg @1 :Float32;  # this drive's average, from the distance and fuel used counters (0x420), 0 for the first 0.1 mi
 }
 
 struct CustomReserved4 @0x80ae746ee2596b11 {
