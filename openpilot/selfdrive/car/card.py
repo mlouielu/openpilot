@@ -237,6 +237,8 @@ class Car:
     sa_send.stockAcc.available = self.stock_acc.available
     sa_send.stockAcc.active = self.stock_acc.available and CS.cruiseState.enabled
     sa_send.stockAcc.accelCmd = self.stock_acc.accel_cmd
+    sa_send.stockAcc.leadDetected = self.stock_acc.lead_detected
+    sa_send.stockAcc.leadDistanceBars = self.stock_acc.lead_distance_bars
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

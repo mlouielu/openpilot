@@ -19,6 +19,8 @@ struct StockAcc @0xaedffd8f31e7b55d {
   available @0 :Bool;  # whether the car reports its stock ACC command
   active @1 :Bool;  # stock ACC is engaged
   accelCmd @2 :Float32;  # m/s^2, what stock ACC is asking for
+  leadDetected @3 :Bool;  # stock ACC sees a car ahead
+  leadDistanceBars @4 :UInt8;  # how close it is: 0 none, 1 farthest to 5 nearest
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {
