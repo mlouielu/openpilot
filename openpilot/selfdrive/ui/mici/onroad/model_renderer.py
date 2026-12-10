@@ -15,6 +15,12 @@ LEAD_BAR_LENGTH = 10.0  # px
 LEAD_BAR_WIDTH = 1.8  # m
 LANE_EDGES = (-1.8, 1.8)  # m, a 3.6 m lane for a stop bar without lane lines
 LANE_LINE_PROB = 0.5
+# a Mazda's stock ACC reports that it follows a car, not where it is, so its bar sits at a fixed spot in the lane
+STOCK_ACC_LEAD_D = 25.0  # m
+STOCK_ACC_LEAD_WIDTH = 2.4  # m
+STOCK_ACC_LEAD_COLOR = (255, 255, 255)  # like openpilot's lead bars, and unlike the green path it sits on
+STOCK_ACC_LEAD_HOLD = 0.3  # s a lead has to be gone before the bar fades, so a dropout doesn't flicker
+STOCK_ACC_LEAD_POP = 1.3  # x the bar's width on acquiring a lead, shrinking back to 1
 
 STOP_SPEED = 1.0  # m/s, planned speed that counts as stopping
 STOP_APPEAR_DISTANCE = (8.0, 50.0)  # m
@@ -39,6 +45,24 @@ class LeadVehicle:
     self.d_filter = FirstOrderFilter(0.0, 0.2, 1 / gui_app.target_fps, initialized=False)
     self.y_filter = FirstOrderFilter(0.0, 0.2, 1 / gui_app.target_fps, initialized=False)
     self.fade_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+
+
+class StockAccLead:
+  """Shown while stock ACC follows a car: grows in once on acquiring it, fades out after losing it"""
+  def __init__(self):
+    self.fade_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
+    self.width_filter = FirstOrderFilter(1.0, 0.1, 1 / gui_app.target_fps)
+    self.shown = False
+    self._gone_frames = 0
+
+  def update(self, has_lead: bool) -> None:
+    self._gone_frames = 0 if has_lead else self._gone_frames + 1
+    shown = has_lead or (self.shown and self._gone_frames < STOCK_ACC_LEAD_HOLD * gui_app.target_fps)
+    if shown and not self.shown:
+      self.width_filter.x = STOCK_ACC_LEAD_POP
+    self.shown = shown
+    self.fade_filter.update(float(shown))
+    self.width_filter.update(1.0)
 
 
 class StopPoint:
@@ -95,6 +119,7 @@ class ModelRenderer(BaseModelRenderer):
     super().__init__()
     self._lead_bars = [LeadVehicle(), LeadVehicle()]
     self._stop_point = StopPoint()
+    self._stock_acc_lead = StockAccLead()
     self.has_lead = False
     self._torque_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
@@ -153,6 +178,22 @@ class ModelRenderer(BaseModelRenderer):
     else:
       self._lead_bars = [LeadVehicle(), LeadVehicle()]
       self._stop_point = StopPoint()
+
+    if not ui_state.has_longitudinal_control and ui_state.show_stock_acc_lead and ui_state.CP is not None and ui_state.CP.brand == "mazda":
+      self._draw_stock_acc_lead(sm)
+    else:
+      self._stock_acc_lead = StockAccLead()
+
+  def _draw_stock_acc_lead(self, sm):
+    stock_acc = sm['stockAcc']
+    lead = self._stock_acc_lead
+    lead.update(ui_state.received_since_started('stockAcc') and stock_acc.active and stock_acc.leadDetected)
+    lane = self._path.raw_points
+    if lead.fade_filter.x < 1e-2 or len(lane) == 0:
+      return
+    half = STOCK_ACC_LEAD_WIDTH / 2 * lead.width_filter.x
+    bar = self._get_lead_bar(lane, STOCK_ACC_LEAD_D, 0.0, (-half, half))
+    draw_polygon(self._rect, bar + self._draw_offset(), rl.Color(*STOCK_ACC_LEAD_COLOR, int(255 * 0.9 * lead.fade_filter.x)))
 
   def _update_lead_bars(self, sm):
     plan = sm['longitudinalPlan']

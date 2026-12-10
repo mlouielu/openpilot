@@ -19,6 +19,10 @@ class DisplayLayoutMici(NavScroller):
     stopped_mpg = BigParamControl("show mpg when stopped", "ShowStoppedMpg",
                                   description="While stopped, the speed shows your trip A average mpg instead of 0.")
     stopped_mpg.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
+    stock_acc_lead = BigParamControl("show stock ACC lead", "ShowStockAccLead",
+                                     description="With the car's own cruise control, a white bar shows on the road ahead " +
+                                                 "while it follows a car.")
+    stock_acc_lead.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and not ui_state.has_longitudinal_control)
 
     self._scroller.add_widgets([
       show_speed,
@@ -26,6 +30,7 @@ class DisplayLayoutMici(NavScroller):
       brake_lights,
       clean_view,
       stopped_mpg,
+      stock_acc_lead,
     ])
 
     self._refresh_toggles = (
@@ -34,6 +39,7 @@ class DisplayLayoutMici(NavScroller):
       ("ShowBrakeLights", brake_lights),
       ("CleanDisengagedView", clean_view),
       ("ShowStoppedMpg", stopped_mpg),
+      ("ShowStockAccLead", stock_acc_lead),
     )
 
   def show_event(self):
