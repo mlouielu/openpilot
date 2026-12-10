@@ -7,6 +7,7 @@ so a drive mixing manual and assisted driving is scored separately for each.
 import argparse
 import json
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 
@@ -81,8 +82,48 @@ def extract(lr):
   return [({k: np.array(v, dtype=float) for k, v in d.items()}, CP)]
 
 
+def segment_log(seg_dir):
+  """rlog of a local segment directory, or its qlog if there's no rlog."""
+  for name in ('rlog.zst', 'rlog.bz2', 'rlog', 'qlog.zst', 'qlog.bz2', 'qlog'):
+    if (seg_dir / name).is_file():
+      return str(seg_dir / name)
+  return None
+
+
+def resolve(identifiers):
+  """Expand local directories into log files; pass routes, URLs and files through to LogReader.
+
+  A directory is either one segment (holding rlog/qlog) or holds segment directories, e.g.
+  /data/media/0/realdata with '<route>--<n>' folders, optionally filtered by a route name prefix.
+  """
+  out = []
+  for ident in identifiers:
+    path = Path(ident)
+    if not path.is_dir():
+      if not path.exists() and path.parent.is_dir() and any(path.parent.glob(f"{path.name}--*")):
+        segs = list(path.parent.glob(f"{path.name}--*"))  # '<dir>/<route>' picks that route's segments
+      else:
+        out.append(ident)
+        continue
+    elif segment_log(path):
+      segs = [path]
+    else:
+      segs = [p for p in path.iterdir() if p.is_dir()]
+    segs.sort(key=lambda p: (p.name.rsplit('--', 1)[0], int(p.name.rsplit('--', 1)[-1]) if p.name.rsplit('--', 1)[-1].isdigit() else -1))
+    logs = [log for log in map(segment_log, segs) if log]
+    if not logs:
+      raise SystemExit(f"no rlog or qlog found under {ident}")
+    out.extend(logs)
+
+  # log times restart every drive, so one run can only cover one route
+  routes = sorted({Path(p).parent.name.rsplit('--', 1)[0] for p in out if Path(p).is_file()})
+  if len(routes) > 1:
+    raise SystemExit("logs span several routes, score one at a time:\n  " + "\n  ".join(routes))
+  return out
+
+
 def load(route, jobs):
-  lr = LogReader(route, default_mode=ReadMode.AUTO)
+  lr = LogReader(resolve(route), default_mode=ReadMode.AUTO)
   parts = lr.run_across_segments(jobs, extract, desc='reading')
   CP = next((cp for _, cp in parts if cp is not None), None)
   series = {}
@@ -346,7 +387,7 @@ def print_events(title, events, metrics, show_all, worst):
 
 def main():
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument('route', help="route or segment range, e.g. 'a2a0ccea32023010|2023-07-27--13-01-19', '<route>/2:5', '<route>/q'")
+  parser.add_argument('route', nargs='+', help="'<dongle>|<route>[/2:5]', log files, segment dirs, or '<dir>/<route>' for its local segments")
   parser.add_argument('-j', '--jobs', type=int, default=8, help='parallel segment readers')
   parser.add_argument('--all', action='store_true', help='list every event, not just the worst')
   parser.add_argument('--worst', type=int, default=5, help='worst events to list per category')
@@ -361,7 +402,7 @@ def main():
   follow_summary, close_calls = following(drive)
   turn_events = turns(drive)
   results = {
-    'route': args.route,
+    'route': ' '.join(args.route),
     'duration_s': round(len(drive.t) * DT, 1),
     'yaw_source': drive.yaw_source,
     'following': follow_summary,
@@ -372,7 +413,7 @@ def main():
     'stops': stops(drive),
   }
 
-  print(f"\n{args.route}: {results['duration_s'] / 60:.1f} min, yaw rate from {drive.yaw_source}")
+  print(f"\n{results['route']}: {results['duration_s'] / 60:.1f} min, yaw rate from {drive.yaw_source}")
 
   print("\n== Following distance ==")
   if follow_summary:
