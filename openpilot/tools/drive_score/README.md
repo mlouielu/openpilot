@@ -26,8 +26,8 @@ Directories can be one segment, a route's segments ('<route>--<n>/' or numbered 
 | Following distance | lead car present above 5 m/s | time headway, 2.0 → 0.8 s; % time under 1 s / 2 s; gap in m; close calls with TTC < 3 s |
 | City turns | heading change ≥ 60° at mean speed < 40 km/h | peak lateral accel 2.0 → 3.5 m/s², lateral jerk 1.5 → 4.0 m/s³, longitudinal jerk mid-turn 1.5 → 4.0 m/s³ |
 | Curves | other heading changes ≥ 30° | lateral accel 1.5 → 3.0, lateral jerk 1.0 → 3.0, longitudinal jerk 1.0 → 3.0 |
-| Lane changes | model lane lines jump a lane width above 43 km/h, no turn | lateral accel above the road's curvature 0.8 → 2.0, lateral jerk 1.0 → 3.0, blinker before crossing 2.0 → 0 s |
-| Stops | standstill after ≥ 5 m/s | peak decel 2.0 → 4.0 m/s², decel in the last 0.5 s 0.8 → 2.5, jerk around the stop 2.0 → 6.0 m/s³ |
+| Lane changes | the lane centre shifts ≥ 2 m within 1 s (the model relabels its lines as you cross one) above 43 km/h with no turn; or blinker use above 43 km/h with no crossing seen | lateral accel above the road's curvature 0.8 → 2.0, lateral jerk 1.0 → 3.0, blinker before crossing 2.0 → 0 s (no blinker = 0; not graded when found by the blinker) |
+| Stops (full and rolling) | slowing below 11 km/h after ≥ 5 m/s, ending at standstill or where braking eases off at the bottom of a glide | peak decel 2.0 → 4.0 m/s², decel in the last 0.5 s 0.8 → 2.5, jerk around the end 2.0 → 6.0 m/s³ |
 
 Every table is split into **city**, **highway** and **combined** rows. A moment counts as highway when the average speed over the surrounding minute is above 72 km/h (45 mph), so a slowdown on the highway stays highway and a quick burst of speed in town stays city. Each event takes the road type of most of its duration. A highway traffic jam slow enough to bring that average under 72 km/h counts as city.
 
@@ -38,5 +38,5 @@ Each metric is graded 100 at "good" and 0 at "bad", linear between; an event sco
 - Lateral acceleration is `vEgo × yaw rate`, with yaw rate from `deviceMotion` (IMU-backed pose). It's less sensitive to device mounting angle and gravity on banked roads than the raw `accelerationDevice.y`. Without `deviceMotion` (e.g. qlogs) it falls back to a kinematic bicycle model on steering angle.
 - Longitudinal acceleration is `carState.aEgo`, and jerk is its derivative after 0.3 s smoothing.
 - Following distance uses `radarState.leadOne`, which radarless cars fill from the vision model.
-- Lane changes use `modelV2` lane lines. Without them, any blinker use above 43 km/h counts as a lane change.
+- Lane changes use the lane lines from `drivingModelData` (in qlogs too), or `modelV2` in older logs. The report lists how many candidates came from lane lines vs the blinker, and why any were rejected.
 - Times in the event lists are seconds from the first segment loaded.

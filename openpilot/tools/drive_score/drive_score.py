@@ -7,7 +7,7 @@ so a drive mixing manual and assisted driving is scored separately for each.
 import argparse
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +50,9 @@ CITY_TURN_ANGLE = 60.      # deg
 CITY_TURN_SPEED = 11.      # m/s (~40 km/h), mean speed below this with a big heading change is an intersection turn
 LANE_CHANGE_SPEED = 12.    # m/s (~43 km/h), city high speed and up
 LANE_CHANGE_WINDOW = 4.    # s each side of the line crossing
+LINE_JUMP = 2.             # m, shift of the ego lane centre that means a line was crossed
+LINE_JUMP_WINDOW = 1.      # s, over which that shift must happen
+STOP_SPEED = 3.            # m/s (~11 km/h), slowing below this counts as a stop, full or rolling
 STOP_ENTRY_SPEED = 5.      # m/s, a stop must come from at least this speed
 FOLLOW_MIN_SPEED = 5.      # m/s
 CLOSE_CALL_TTC = 3.        # s
@@ -76,10 +79,13 @@ def extract(lr):
       d[w].append((t, lead.present, lead.dRel, lead.vLead))
     elif w == 'selfdriveState':
       d[w].append((t, m.selfdriveState.enabled))
-    elif w == 'modelV2':
+    elif w == 'drivingModelData':
+      meta = m.drivingModelData.laneLineMeta
+      d['lanes'].append((t, meta.leftY, meta.rightY, meta.leftProb, meta.rightProb))
+    elif w == 'modelV2' and 'lanes' not in d:  # older logs without drivingModelData
       lines, probs = m.modelV2.laneLines, m.modelV2.laneLineProbs
       if len(lines) >= 3 and len(probs) >= 3 and len(lines[1].y) and len(lines[2].y):
-        d[w].append((t, lines[1].y[0], lines[2].y[0], probs[1], probs[2]))
+        d['lanesV2'].append((t, lines[1].y[0], lines[2].y[0], probs[1], probs[2]))
     elif w == 'carParams' and CP is None:
       CP = {'openpilotLongitudinalControl': m.carParams.openpilotLongitudinalControl,
             'steerRatio': m.carParams.steerRatio, 'wheelbase': m.carParams.wheelbase}
@@ -211,7 +217,9 @@ class Drive:
       self.lead = np.zeros_like(self.t, dtype=bool)
       self.d_rel = self.v_lead = np.zeros_like(self.t)
 
-    self.lanes = series.get('modelV2')
+    lanes = series.get('lanes')
+    self.lanes = lanes if lanes is not None and len(lanes) >= 20 else series.get('lanesV2')
+    self.lane_source = 'none' if self.lanes is None or len(self.lanes) < 20 else 'drivingModelData' if self.lanes is lanes else 'modelV2'
 
     ss = series.get('selfdriveState')
     op = (self._hold(ss, 1) > 0.5) & self._fresh(ss[:, 0], 1.) if ss is not None and len(ss) else np.zeros_like(self.t, dtype=bool)
@@ -246,7 +254,7 @@ def majority(actors):
 def event(drive, kind, s, e, actor, metrics, **info):
   limits = LIMITS[kind]
   grades = [grade(metrics[k], *limits[k]) for k in limits if metrics.get(k) is not None]
-  if 'signal_lead_s' in limits and metrics.get('signal_lead_s') is None:
+  if 'signal_lead_s' in limits and not info.get('signaled', True):
     grades.append(0.)  # lane change without a blinker
   return {'kind': kind, 'time': round(float(drive.t[s] - drive.t0), 1), 'duration': round(float((e - s) * DT), 1),
           'road': majority(drive.road[s:max(e, s + 1)]), 'actor': actor, 'score': round(float(np.mean(grades)), 1),
@@ -310,35 +318,56 @@ def turns(drive):
   return out
 
 
-def line_crossings(drive):
-  """Times the model's ego lane jumps by about a lane width, i.e. we crossed a lane line."""
-  lanes = drive.lanes
-  if lanes is None or len(lanes) < 100:
-    return None
+def line_crossings(lanes):
+  """Times the ego lane's centre shifts by about a lane width within a second, i.e. we crossed a lane line.
+
+  The model's lines move smoothly, so the relabelling at a crossing is spread over several frames
+  rather than being a one-frame jump.
+  """
   t, left, right, p_left, p_right = lanes.T
-  center = (left + right) / 2
-  ok = (p_left > 0.3) & (p_right > 0.3)
-  jump = np.abs(np.diff(center)) > 1.8
-  jump &= ok[1:] & ok[:-1] & (np.diff(t) < 0.2)
-  crossings = []
-  for ts in t[1:][jump]:
-    if not crossings or ts - crossings[-1] > 3.:  # the model can flicker while straddling the line
-      crossings.append(ts)
+  center, width = (left + right) / 2, right - left
+  ok = (p_left > 0.2) & (p_right > 0.2) & (width > 2.3) & (width < 5.5)
+  j = np.searchsorted(t, t + LINE_JUMP_WINDOW)
+  i = np.flatnonzero(j < len(t))
+  j = j[i]
+  hit = ok[i] & ok[j] & (t[j] - t[i] < LINE_JUMP_WINDOW + 0.6) & (np.abs(center[j] - center[i]) > LINE_JUMP)
+  crossings, last = [], -np.inf
+  for a, b in zip(i[hit], j[hit], strict=True):
+    tm = (t[a] + t[b]) / 2
+    if tm - last > 3.:  # one crossing shows up in several overlapping windows, and the model can flicker while straddling
+      crossings.append(tm)
+    last = tm
   return crossings
 
 
 def lane_changes(drive):
-  crossings = line_crossings(drive)
-  if crossings is None:
-    # no lane lines (e.g. qlogs without modelV2): fall back to blinker use at speed
-    crossings = [drive.t[(s + e) // 2] for s, e in runs(drive.blinker & drive.valid, max_gap=int(1 / DT))]
+  """Lane changes from lane line crossings, plus blinker use at speed where no crossing was seen."""
+  diag = Counter()
+  crossings = line_crossings(drive.lanes) if drive.lanes is not None and len(drive.lanes) >= 20 else []
+  diag['line crossings'] = len(crossings)
+  candidates = [(tc, 'lane lines') for tc in crossings]
+  for s, e in runs(drive.blinker & drive.valid, max_gap=int(1 / DT)):
+    if drive.v[s] < LANE_CHANGE_SPEED or any(drive.t[s] - 1. <= tc <= drive.t[e - 1] + 5. for tc in crossings):
+      continue
+    # crossing time unknown: take the biggest lateral swing after the blinker came on
+    we = min(e + int(5 / DT), len(drive.t))
+    swing = np.abs(drive.alat[s:we] - np.median(drive.alat[s:we]))
+    candidates.append((drive.t[s + int(np.argmax(swing))], 'blinker'))
+    diag['blinker only'] += 1
 
   w = int(LANE_CHANGE_WINDOW / DT)
   out = []
-  for tc in crossings:
+  for tc, source in sorted(candidates):
     i = drive.idx(tc)
     s, e = max(i - w, 0), min(i + w, len(drive.t))
-    if not drive.valid[i] or drive.v[i] < LANE_CHANGE_SPEED or abs(drive.heading_change(s, e)) > 20.:
+    if not drive.valid[i]:
+      diag['rejected: no data'] += 1
+      continue
+    if drive.v[i] < LANE_CHANGE_SPEED:
+      diag[f'rejected: below {LANE_CHANGE_SPEED * 3.6:.0f} km/h'] += 1
+      continue
+    if abs(drive.heading_change(s, e)) > 20.:
+      diag['rejected: turning'] += 1
       continue
     alat = drive.alat[s:e] - np.median(drive.alat[s:e])  # remove the road's own curvature
     # most recent blinker onset in the 8 s before the crossing
@@ -355,14 +384,21 @@ def lane_changes(drive):
     out.append(event(drive, 'lane change', s, e, majority(drive.lat_actor[s:e]), {
       'peak_alat': np.max(np.abs(alat)),
       'peak_jlat': np.max(np.abs(drive.jlat[s:e])),
-      'signal_lead_s': lead,
-    }, signaled=lead is not None, speed_mph=round(float(drive.v[i] * MPH), 1)))
-  return out
+      'signal_lead_s': lead if source == 'lane lines' else None,  # found by the blinker: crossing time unknown, lead not graded
+    }, signaled=source == 'blinker' or lead is not None, speed_mph=round(float(drive.v[i] * MPH), 1), found_by=source))
+  return out, diag
 
 
 def stops(drive):
+  """Slowdowns to a full stop, or a rolling stop that glides below STOP_SPEED and picks up again."""
   out = []
-  for i in np.flatnonzero((drive.v[1:] < 0.3) & (drive.v[:-1] >= 0.3)) + 1:
+  for rs, re_ in runs(drive.v < STOP_SPEED, max_gap=int(2 / DT)):
+    if rs == 0:
+      continue
+    # end of the slowdown: standstill, or else where braking eases off at the bottom of the glide
+    full = np.flatnonzero(drive.v[rs:re_] < 0.3)
+    eased = np.flatnonzero(drive.a[rs:re_] > -0.1)
+    i = rs + int(full[0] if len(full) else eased[0] if len(eased) else re_ - rs - 1)
     lookback = max(i - int(30 / DT), 0)
     if not drive.valid[lookback:i + 1].all() or np.max(drive.v[lookback:i]) < STOP_ENTRY_SPEED:
       continue
@@ -378,7 +414,7 @@ def stops(drive):
       'peak_decel': max(-np.min(drive.a[start:i + 1]), 0.),
       'end_decel': max(-np.mean(end_window), 0.),
       'peak_jerk': np.max(np.abs(jerk_window)),
-    }, from_mph=round(float(drive.v[start] * MPH), 1)))
+    }, full_stop=bool(len(full)), from_mph=round(float(drive.v[start] * MPH), 1), min_mph=round(float(drive.v[i] * MPH), 1)))
   return out
 
 
@@ -444,9 +480,9 @@ def score_route(route, drive):
     'close_calls': close_calls,
     'city_turns': [e for e in turn_events if e['kind'] == 'city turn'],
     'curves': [e for e in turn_events if e['kind'] == 'curve'],
-    'lane_changes': lane_changes(drive),
     'stops': stops(drive),
   }
+  results['lane_changes'], results['lane_change_candidates'] = lane_changes(drive)
   for key in ('close_calls', *EVENT_KEYS):
     results[key] = [{'route': route, **e} for e in results[key]]
   results['following'] = following_summary(samples)
@@ -458,6 +494,7 @@ def pool(per_route):
   results = {key: [e for r, _ in per_route for e in r[key]] for key in ('close_calls', *EVENT_KEYS)}
   samples = {k: np.concatenate([s[k] for _, s in per_route]) for k in per_route[0][1]}
   results['following'] = following_summary(samples)
+  results['lane_change_candidates'] = dict(sum((Counter(r['lane_change_candidates']) for r, _ in per_route), Counter()))
   return results
 
 
@@ -485,7 +522,7 @@ def main():
     r, samples = score_route(route, drive)
     per_route.append((r, samples))
     route_info.append({'route': route, 'segments': len(logs), 'duration_s': round(len(drive.t) * DT, 1),
-                       'yaw_source': drive.yaw_source, 'overall': overall(r)})
+                       'yaw_source': drive.yaw_source, 'lane_source': drive.lane_source, 'overall': overall(r)})
   if not per_route:
     raise SystemExit('no routes could be scored')
 
@@ -499,7 +536,7 @@ def main():
     print(tabulate([[r['route'], r['duration_s'] / 60, *[r['overall'].get('combined', {}).get(a, '-') for a in actors]] for r in route_info],
                    headers=['route', 'min', *actors], floatfmt='.1f'))
   else:
-    print(f"yaw rate from {route_info[0]['yaw_source']}")
+    print(f"yaw rate from {route_info[0]['yaw_source']}, lane lines from {route_info[0]['lane_source']}")
 
   follow_summary, close_calls = results['following'], results['close_calls']
   if len(route_info) == 1:
@@ -517,11 +554,16 @@ def main():
     cols = [k for k in close_calls[0] if k != 'time']
     print(tabulate([[fmt_time(c['time']), *[c[k] for k in cols]] for c in close_calls], headers=['time', *cols], floatfmt='.2f'))
 
-  for title, key in zip(('City turns', 'Curves', 'Lane changes', 'Stops'), EVENT_KEYS, strict=True):
+  for title, key in zip(('City turns', 'Curves', 'Lane changes', 'Stops (full and rolling)'), EVENT_KEYS, strict=True):
     events = results[key]
     kind = events[0]['kind'] if events else None
     metrics = list(LIMITS[kind]) if kind else []
     print_events(title, events, metrics, args.all, args.worst)
+    if key == 'lane_changes':
+      no_lanes = [r['route'] for r in route_info if r['lane_source'] == 'none']
+      print(f"\n  candidates: {', '.join(f'{v} {k}' for k, v in results['lane_change_candidates'].items()) or 'none'}")
+      if no_lanes:
+        print(f"  no lane lines in {len(no_lanes)} route(s), blinker only: {' '.join(no_lanes)}")
 
   results['overall'] = overall(results)
   print("\n== Overall (0-100, mean of categories) ==")
