@@ -1,6 +1,7 @@
 #include "tools/replay/consoleui.h"
 
 #include <time.h>
+#include <algorithm>
 #include <initializer_list>
 #include <string>
 #include <tuple>
@@ -9,11 +10,13 @@
 #include "common/ratekeeper.h"
 #include "common/util.h"
 #include "common/version.h"
+#include "json11/json11.hpp"
 #include "tools/replay/py_tools.h"
 
 namespace {
 
 const int BORDER_SIZE = 3;
+const double GOOD_SCORE = 70, POOR_SCORE = 40;
 
 const std::initializer_list<std::pair<std::string, std::string>> keyboard_shortcuts[] = {
   {
@@ -32,6 +35,8 @@ const std::initializer_list<std::pair<std::string, std::string>> keyboard_shortc
   {
     {"enter", "Enter seek request"},
     {"+/-", "Playback speed"},
+    {"n", "Next Score Event"},
+    {"b", "Next Poor Score"},
     {"q", "Exit"},
   },
 };
@@ -60,7 +65,9 @@ ExitHandler do_exit;
 
 }  // namespace
 
-ConsoleUI::ConsoleUI(Replay *replay) : replay(replay), sm({"carState", "vehicleParameters"}) {
+ConsoleUI::ConsoleUI(Replay *replay, const std::string &score_file) : replay(replay), sm({"carState", "vehicleParameters"}) {
+  if (!score_file.empty()) loadScoreEvents(score_file);
+
   // Initialize curses
   initscr();
   clear();
@@ -106,14 +113,16 @@ void ConsoleUI::initWindows() {
   w.fill(nullptr);
   w[Win::Title] = newwin(1, max_width, 0, 0);
   w[Win::Stats] = newwin(2, max_width - 2 * BORDER_SIZE, 2, BORDER_SIZE);
-  w[Win::Timeline] = newwin(4, max_width - 2 * BORDER_SIZE, 5, BORDER_SIZE);
-  w[Win::TimelineDesc] = newwin(1, 100, 10, BORDER_SIZE);
-  w[Win::CarState] = newwin(3, 100, 12, BORDER_SIZE);
-  w[Win::DownloadBar] = newwin(1, 100, 16, BORDER_SIZE);
-  if (int log_height = max_height - 27; log_height > 4) {
-    w[Win::LogBorder] = newwin(log_height, max_width - 2 * (BORDER_SIZE - 1), 17, BORDER_SIZE - 1);
+  // with drive score events, a score bar goes under the alerts and its legend under the description
+  const int s = score_events.empty() ? 0 : 1;
+  w[Win::Timeline] = newwin(4 + s, max_width - 2 * BORDER_SIZE, 5, BORDER_SIZE);
+  w[Win::TimelineDesc] = newwin(1 + s, 100, 10 + s, BORDER_SIZE);
+  w[Win::CarState] = newwin(3, 100, 12 + 2 * s, BORDER_SIZE);
+  w[Win::DownloadBar] = newwin(1, 100, 16 + 2 * s, BORDER_SIZE);
+  if (int log_height = max_height - 27 - 2 * s; log_height > 4) {
+    w[Win::LogBorder] = newwin(log_height, max_width - 2 * (BORDER_SIZE - 1), 17 + 2 * s, BORDER_SIZE - 1);
     box(w[Win::LogBorder], 0, 0);
-    w[Win::Log] = newwin(log_height - 2, max_width - 2 * BORDER_SIZE, 18, BORDER_SIZE);
+    w[Win::Log] = newwin(log_height - 2, max_width - 2 * BORDER_SIZE, 18 + 2 * s, BORDER_SIZE);
     scrollok(w[Win::Log], true);
   }
   if (max_height >= 23) {
@@ -210,6 +219,94 @@ void ConsoleUI::displayTimelineDesc() {
     add_str(w[Win::TimelineDesc], "__", color, bold);
     add_str(w[Win::TimelineDesc], name);
   }
+
+  if (!score_events.empty()) {
+    wmove(w[Win::TimelineDesc], 1, 0);
+    add_str(w[Win::TimelineDesc], "Score: ");
+    const std::pair<const char *, const char *> legend[] = {
+      {"T", " turn  "}, {"C", " curve  "}, {"L", " lane change  "}, {"S", " stop  "}, {"!", " close call    "},
+    };
+    for (auto [symbol, name] : legend) {
+      add_str(w[Win::TimelineDesc], symbol, Color::BrightWhite, true);
+      add_str(w[Win::TimelineDesc], name);
+    }
+    add_str(w[Win::TimelineDesc], "good ", Color::Green, true);
+    add_str(w[Win::TimelineDesc], "fair ", Color::Yellow, true);
+    add_str(w[Win::TimelineDesc], "poor", Color::Red, true);
+  }
+}
+
+void ConsoleUI::loadScoreEvents(const std::string &path) {
+  std::string err;
+  auto json = json11::Json::parse(util::read_file(path), err);
+  if (!json.is_object()) {
+    rWarning("failed to read drive score file %s: %s", path.c_str(), err.c_str());
+    return;
+  }
+
+  // a pooled file holds several routes: keep the events of the one being replayed
+  const std::string &name = replay->route().name();
+  const std::string timestamp = name.substr(name.find('|') + 1);
+  const bool single_route = json["routes"].array_items().size() == 1;
+
+  const std::pair<const char *, char> categories[] = {
+    {"city_turns", 'T'}, {"curves", 'C'}, {"lane_changes", 'L'}, {"stops", 'S'}, {"close_calls", '!'},
+  };
+  for (auto [key, symbol] : categories) {
+    for (const auto &ev : json[key].array_items()) {
+      if (!ev["mono_start"].is_number()) continue;
+      if (!single_route && ev["route"].string_value().find(timestamp) == std::string::npos) continue;
+
+      std::string text = ev["kind"].is_string() ? ev["kind"].string_value() : "close call";
+      for (const auto &[k, v] : ev.object_items()) {
+        if (k == "kind" || k == "route" || k.rfind("mono_", 0) == 0) continue;
+        text += " " + k + "=" + (v.is_string() ? v.string_value() : v.dump());
+      }
+      // close calls carry no score: always show them as poor
+      score_events.push_back({(uint64_t)ev["mono_start"].number_value(), (uint64_t)ev["mono_end"].number_value(),
+                              ev["score"].is_number() ? ev["score"].number_value() : 0., symbol, text});
+    }
+  }
+  std::sort(score_events.begin(), score_events.end(), [](auto &a, auto &b) { return a.mono_start < b.mono_start; });
+  if (score_events.empty()) {
+    rWarning("no drive score events for %s in %s", name.c_str(), path.c_str());
+  }
+}
+
+void ConsoleUI::drawScoreBar(WINDOW *win, int row, int width) {
+  if (score_events.empty() || replay->routeStartNanos() == 0) return;
+
+  const double min_sec = replay->minSeconds(), total_sec = replay->maxSeconds() - min_sec;
+  auto pos = [&](uint64_t mono_time) { return std::clamp(int((scoreSeconds(mono_time) - min_sec) / total_sec * width), 0, width - 1); };
+  // good first and poor last, so a poor event stays visible where events overlap
+  for (int band = 0; band < 3; ++band) {
+    for (const auto &ev : score_events) {
+      int ev_band = ev.score >= GOOD_SCORE ? 0 : ev.score >= POOR_SCORE ? 1 : 2;
+      if (ev_band != band) continue;
+      Color color = band == 0 ? Color::Green : band == 1 ? Color::Yellow : Color::Red;
+      int start_pos = pos(ev.mono_start), end_pos = pos(ev.mono_end);
+      wattron(win, COLOR_PAIR(color) | A_BOLD);
+      mvwaddch(win, row, start_pos, ev.symbol);
+      for (int x = start_pos + 1; x <= end_pos; ++x) mvwaddch(win, row, x, '-');
+      wattroff(win, COLOR_PAIR(color) | A_BOLD);
+    }
+  }
+}
+
+void ConsoleUI::seekToNextScoreEvent(double max_score) {
+  if (score_events.empty()) {
+    rWarning("no drive score events, start replay with --score <drive_score.json>");
+    return;
+  }
+  const double cur = replay->currentSeconds();
+  for (const auto &ev : score_events) {
+    if (ev.score < max_score && scoreSeconds(ev.mono_start) > cur + 1) {
+      rWarning("%s", ev.text.c_str());
+      replay->seekTo(std::max(scoreSeconds(ev.mono_start) - 2, replay->minSeconds()), false);  // a little run-up
+      return;
+    }
+  }
+  rWarning("no more drive score events");
 }
 
 void ConsoleUI::logMessage(ReplyMsgType type, const std::string &msg) {
@@ -273,6 +370,7 @@ void ConsoleUI::updateTimeline() {
       mvwchgat(win, 3, start_pos, end_pos - start_pos + 1, ACS_S3, color_id, NULL);
     }
   }
+  drawScoreBar(win, 4, width);
 
   int cur_pos = ((replay->currentSeconds() - replay->minSeconds()) / total_sec) * width;
   wattron(win, COLOR_PAIR(Color::BrightWhite));
@@ -342,6 +440,10 @@ void ConsoleUI::handleKey(char c) {
     replay->seekToFlag(FindFlag::nextWarning);
   } else if (c == 'c') {
     replay->seekToFlag(FindFlag::nextCritical);
+  } else if (c == 'n') {
+    seekToNextScoreEvent(1e9);
+  } else if (c == 'b') {
+    seekToNextScoreEvent(GOOD_SCORE);
   } else if (c == 'm') {
     replay->seekTo(+60, true);
   } else if (c == 'M') {

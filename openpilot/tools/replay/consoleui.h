@@ -2,6 +2,7 @@
 
 #include <array>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "tools/replay/replay.h"
@@ -9,7 +10,7 @@
 
 class ConsoleUI {
 public:
-  ConsoleUI(Replay *replay);
+  ConsoleUI(Replay *replay, const std::string &score_file = "");
   ~ConsoleUI();
   int exec();
   inline static const std::array speed_array = {0.2f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
@@ -26,6 +27,19 @@ private:
   void updateSize();
   void updateProgressBar();
   void logMessage(ReplyMsgType type, const std::string &msg);
+  void loadScoreEvents(const std::string &path);
+  void drawScoreBar(WINDOW *win, int row, int width);
+  void seekToNextScoreEvent(double max_score);
+
+  // events from tools/drive_score/drive_score.py --json
+  struct ScoreEvent {
+    uint64_t mono_start, mono_end;
+    double score;
+    char symbol;
+    std::string text;
+  };
+  std::vector<ScoreEvent> score_events;  // sorted by start
+  double scoreSeconds(uint64_t mono_time) const { return (double(mono_time) - double(replay->routeStartNanos())) / 1e9; }
 
   enum Status { Playing, Paused };
   enum Win { Title, Stats, Log, LogBorder, DownloadBar, Timeline, TimelineDesc, Help, CarState, Max};

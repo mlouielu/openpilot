@@ -35,6 +35,7 @@ Options:
       --no-vipc      Do not output video
       --all          Output all messages including bookmarkButton, uiDebug, userBookmark
       --benchmark    Run in benchmark mode (process all events then exit with stats)
+      --score        Show events from a drive_score.py --json file on a score bar
   -h, --help         Show this help message
 )";
 
@@ -44,6 +45,7 @@ struct ReplayConfig {
   std::vector<std::string> block;
   std::string data_dir;
   std::string prefix;
+  std::string score_file;
   uint32_t flags = REPLAY_FLAG_NONE;
   bool auto_source = false;
   int start_seconds = 0;
@@ -73,6 +75,7 @@ bool parseArgs(int argc, char *argv[], ReplayConfig &config) {
       {"no-vipc", no_argument, nullptr, 0},
       {"all", no_argument, nullptr, 0},
       {"benchmark", no_argument, nullptr, 0},
+      {"score", required_argument, nullptr, 0},
       {"help", no_argument, nullptr, 'h'},
       {nullptr, 0, nullptr, 0},  // Terminating entry
   };
@@ -110,6 +113,7 @@ bool parseArgs(int argc, char *argv[], ReplayConfig &config) {
         std::string name = cli_options[option_index].name;
         if (name == "demo") config.route = DEMO_ROUTE;
         else if (name == "auto") config.auto_source = true;
+        else if (name == "score") config.score_file = optarg;
         else config.flags |= flag_map.at(name);
         break;
       }
@@ -185,7 +189,7 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  ConsoleUI console_ui(&replay);
+  ConsoleUI console_ui(&replay, config.score_file);
   replay.start(config.start_seconds);
   return console_ui.exec();
 }
