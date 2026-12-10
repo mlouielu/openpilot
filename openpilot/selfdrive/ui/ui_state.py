@@ -96,7 +96,7 @@ class UIState:
     self.is_metric: bool = self.params.get_bool("IsMetric")
     self.show_vehicle_speed: bool = self.params.get_bool("ShowVehicleSpeed")
     self.show_accel_bar: bool = self.params.get_bool("ShowAccelBar")
-    self.show_stopped_mpg: bool = self.params.get_bool("ShowStoppedMpg")
+    self.stopped_mpg: int = self.params.get("StoppedMpg") or 0
     self.show_brake_lights: bool = self.params.get_bool("ShowBrakeLights")
     self.clean_disengaged_view: bool = self.params.get_bool("CleanDisengagedView")
     self.initial_cruise_speed: int = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -270,7 +270,7 @@ class UIState:
     self.is_metric = self.params.get_bool("IsMetric")
     self.show_vehicle_speed = self.params.get_bool("ShowVehicleSpeed")
     self.show_accel_bar = self.params.get_bool("ShowAccelBar")
-    self.show_stopped_mpg = self.params.get_bool("ShowStoppedMpg")
+    self.stopped_mpg = self.params.get("StoppedMpg") or 0
     self.show_brake_lights = self.params.get_bool("ShowBrakeLights")
     self.clean_disengaged_view = self.params.get_bool("CleanDisengagedView")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)

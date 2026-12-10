@@ -43,6 +43,7 @@ FONT_SIZES = FontSizes()
 # Text is drawn FONT_SCALE bigger than asked (see gui_app._patch_text_functions), so the baseline is too
 INTER_BASELINE = 2728 / (2728 + 680) * FONT_SCALE
 FUEL_PUMP_SIZE = 0.65  # x the unit text's size
+STOPPED_MPG_FIELDS = (None, 'driveAvgMpg', 'tripAvgMpg')  # mazdaFuel field by StoppedMpg: off, this drive, trip A
 # Inter's blank margin beside each glyph's ink, as a share of the font size: Bold digits' right, SemiBold digits' left
 # and the SemiBold dot's either side. For spacing the mpg's decimal by what's visible
 INTER_BOLD_DIGIT_RSB = dict(zip('0123456789', (0.05, 0.114, 0.053, 0.052, 0.044, 0.048, 0.05, 0.047, 0.048, 0.048), strict=True))
@@ -299,10 +300,11 @@ class HudRenderer(Widget):
     if alpha < 1e-2:
       return
 
-    # stopped, the speed reads 0 and says nothing: show trip A's average there instead
+    # stopped, the speed reads 0 and says nothing: show an average mpg there instead
     avg = None
-    if ui_state.show_stopped_mpg and ui_state.received_since_started('mazdaFuel'):
-      avg = ui_state.sm['mazdaFuel'].tripAvgMpg or None  # 0: no average yet
+    field = STOPPED_MPG_FIELDS[ui_state.stopped_mpg] if 0 <= ui_state.stopped_mpg < len(STOPPED_MPG_FIELDS) else None
+    if field and ui_state.received_since_started('mazdaFuel'):
+      avg = getattr(ui_state.sm['mazdaFuel'], field) or None  # 0: no average yet
     stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
     if avg is not None:
       self._stopped_mpg = avg
