@@ -6,6 +6,7 @@ so a drive mixing manual and assisted driving is scored separately for each.
 """
 import argparse
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -85,44 +86,56 @@ def extract(lr):
   return [({k: np.array(v, dtype=float) for k, v in d.items()}, CP)]
 
 
-def segment_log(seg_dir):
-  """rlog of a local segment directory, or its qlog if there's no rlog."""
-  for name in ('rlog.zst', 'rlog.bz2', 'rlog', 'qlog.zst', 'qlog.bz2', 'qlog'):
-    if (seg_dir / name).is_file():
-      return str(seg_dir / name)
-  return None
+LOG_FILE = re.compile(r'^(.*?)[-_.]*(rlog|qlog)(\.zst|\.bz2)?$')
+
+
+def segment_of(log):
+  """(route, segment number) of a local log file, from '<route>--<n>/rlog', '<route>/<n>/rlog' or '<route>--<n>--rlog.zst'."""
+  prefix = LOG_FILE.match(log.name).group(1)
+  name, parent = (prefix, log.parent) if prefix else (log.parent.name, log.parent.parent)
+  if m := re.fullmatch(r'(.*?)--(\d+)', name):
+    return m.group(1), int(m.group(2))
+  if name.isdigit():
+    return parent.name, int(name)
+  return name, -1
+
+
+def find_logs(path):
+  """Log files of a local file or directory, up to two levels deep; one per segment, rlog over qlog."""
+  if path.is_file():
+    return [path]
+  files = [p for pattern in ('*', '*/*') for p in path.glob(pattern) if p.is_file() and LOG_FILE.match(p.name)]
+  best = {}
+  for f in sorted(files, key=lambda f: LOG_FILE.match(f.name).group(2) != 'rlog'):
+    best.setdefault(segment_of(f), f)
+  return [best[k] for k in sorted(best)]
 
 
 def resolve(identifiers):
-  """Expand local directories into log files; pass routes, URLs and files through to LogReader.
+  """Expand local files and directories into log files; pass route names and URLs through to LogReader.
 
-  A directory is either one segment (holding rlog/qlog) or holds segment directories, e.g.
-  /data/media/0/realdata with '<route>--<n>' folders, optionally filtered by a route name prefix.
+  A directory can be one segment, a route's segments, or a whole realdata folder; '<dir>/<route>'
+  picks one route out of a folder holding several.
   """
   out = []
   for ident in identifiers:
-    path = Path(ident)
-    if not path.is_dir():
-      if not path.exists() and path.parent.is_dir() and any(path.parent.glob(f"{path.name}--*")):
-        segs = list(path.parent.glob(f"{path.name}--*"))  # '<dir>/<route>' picks that route's segments
-      else:
-        out.append(ident)
-        continue
-    elif segment_log(path):
-      segs = [path]
+    path = Path(ident).expanduser()
+    if path.exists():
+      logs = find_logs(path)
+    elif path.parent.is_dir():
+      logs = [f for f in find_logs(path.parent) if segment_of(f)[0] == path.name]
     else:
-      segs = [p for p in path.iterdir() if p.is_dir()]
-    segs.sort(key=lambda p: (p.name.rsplit('--', 1)[0], int(p.name.rsplit('--', 1)[-1]) if p.name.rsplit('--', 1)[-1].isdigit() else -1))
-    logs = [log for log in map(segment_log, segs) if log]
+      out.append(ident)
+      continue
     if not logs:
       raise SystemExit(f"no rlog or qlog found under {ident}")
     out.extend(logs)
 
   # log times restart every drive, so one run can only cover one route
-  routes = sorted({Path(p).parent.name.rsplit('--', 1)[0] for p in out if Path(p).is_file()})
+  routes = sorted({segment_of(p)[0] for p in out if isinstance(p, Path)})
   if len(routes) > 1:
-    raise SystemExit("logs span several routes, score one at a time:\n  " + "\n  ".join(routes))
-  return out
+    raise SystemExit("logs span several routes, pick one, e.g. '<dir>/<route>':\n  " + "\n  ".join(routes))
+  return [str(p) for p in out]
 
 
 def load(route, jobs):

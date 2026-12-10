@@ -13,7 +13,7 @@ tools/drive_score/drive_score.py realdata/0000000b--9ff6d3db7d--3 realdata/00000
 tools/drive_score/drive_score.py ~/logs/rlog.zst
 ```
 
-For each segment directory, the rlog is used if there is one, otherwise the qlog. Each run scores one route, because log times restart with every drive.
+Directories can be one segment, a route's segments ('<route>--<n>/' or numbered '<route>/<n>/' folders), or log files side by side ('<route>--<n>--rlog.zst'); for each segment the rlog is used if there is one, otherwise the qlog. Each run scores one route, because log times restart with every drive.
 
 ## Indicators
 
