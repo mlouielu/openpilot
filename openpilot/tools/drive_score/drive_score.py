@@ -251,6 +251,11 @@ def majority(actors):
   return str(vals[np.argmax(counts)])
 
 
+def mono_span(drive, s, e):
+  """logMonoTime (ns) of an event's start and end, so replay can place it on its timeline."""
+  return {'mono_start': int(drive.t[s] * 1e9), 'mono_end': int(drive.t[min(max(e, s + 1), len(drive.t)) - 1] * 1e9)}
+
+
 def event(drive, kind, s, e, actor, metrics, **info):
   limits = LIMITS[kind]
   grades = [grade(metrics[k], *limits[k]) for k in limits if metrics.get(k) is not None]
@@ -258,6 +263,7 @@ def event(drive, kind, s, e, actor, metrics, **info):
     grades.append(0.)  # lane change without a blinker
   return {'kind': kind, 'time': round(float(drive.t[s] - drive.t0), 1), 'duration': round(float((e - s) * DT), 1),
           'road': majority(drive.road[s:max(e, s + 1)]), 'actor': actor, 'score': round(float(np.mean(grades)), 1),
+          **mono_span(drive, s, e),
           **{k: (None if v is None else round(float(v), 2)) for k, v in metrics.items()}, **info}
 
 
@@ -277,7 +283,8 @@ def following(drive):
     close_calls.append({'time': round(float(drive.t[s] - drive.t0), 1), 'road': majority(drive.road[s:e]),
                         'actor': majority(drive.long_actor[s:e]),
                         'min_ttc_s': round(float(ttc[i]), 2), 'gap_m': round(float(drive.d_rel[i]), 1),
-                        'speed_mph': round(float(drive.v[i] * MPH), 1), 'headway_s': round(float(headway[i]), 2)})
+                        'speed_mph': round(float(drive.v[i] * MPH), 1), 'headway_s': round(float(headway[i]), 2),
+                        **mono_span(drive, s, e)})
   return samples, close_calls
 
 
@@ -451,7 +458,7 @@ def print_events(title, events, metrics, show_all, worst):
   if listed:
     print(f"\n  {'all' if show_all else 'worst'} events:")
     base = ['route'] * (len({e['route'] for e in events}) > 1) + ['kind', 'road', 'actor', 'score']
-    extra = [k for k in listed[0] if k not in ('route', 'kind', 'time', 'duration', 'road', 'actor', 'score', *metrics)]
+    extra = [k for k in listed[0] if k not in ('route', 'kind', 'time', 'duration', 'road', 'actor', 'score', 'mono_start', 'mono_end', *metrics)]
     rows = [[fmt_time(e['time'])] + [e[k] for k in base + metrics + extra] for e in listed]
     print(tabulate(rows, headers=['time', *[{'actor': 'driver'}.get(k, k) for k in base], *metrics, *extra], floatfmt='.2f'))
 
@@ -551,7 +558,7 @@ def main():
     print("  no lead car followed")
   if close_calls:
     print(f"\n  close calls (TTC < {CLOSE_CALL_TTC:.0f} s):")
-    cols = [k for k in close_calls[0] if k != 'time']
+    cols = [k for k in close_calls[0] if k not in ('time', 'mono_start', 'mono_end')]
     print(tabulate([[fmt_time(c['time']), *[c[k] for k in cols]] for c in close_calls], headers=['time', *cols], floatfmt='.2f'))
 
   for title, key in zip(('City turns', 'Curves', 'Lane changes', 'Stops (full and rolling)'), EVENT_KEYS, strict=True):

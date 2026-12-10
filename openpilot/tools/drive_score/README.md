@@ -19,6 +19,15 @@ tools/drive_score/drive_score.py realdata/0000000b--9ff6d3db7d realdata/0000000c
 
 Directories can be one segment, a route's segments ('<route>--<n>/' or numbered '<route>/<n>/' folders), or log files side by side ('<route>--<n>--rlog.zst'); for each segment the rlog is used if there is one, otherwise the qlog. Several routes are pooled. Each route is analysed on its own, because log times restart with every drive, and then all events and following-distance samples are combined into one report. The report includes a per-route score table and shows the route next to each listed event. A route that can't be read is skipped with a warning.
 
+## In replay
+
+Write the results to JSON and pass the file to replay. A score bar appears under the alerts, with one letter per event (`T` turn, `C` curve, `L` lane change, `S` stop, `!` close call) colored green ≥ 70, yellow ≥ 40 and red below. Press `n` to jump to the next event or `b` to jump to the next one scoring under 70; the event's details are printed in the log. A pooled file works too: replay shows only the events of the route being played.
+
+```sh
+tools/drive_score/drive_score.py /data/media/0/realdata --json score.json
+tools/replay/replay '<dongle>|0000000b--9ff6d3db7d' --score score.json
+```
+
 ## Indicators
 
 | category | detection | metrics (good → bad) |
