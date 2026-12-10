@@ -16,12 +16,16 @@ class DisplayLayoutMici(NavScroller):
                                                "from your pedal or the car braking by itself.")
     clean_view = BigParamControl("clean view when disengaged", "CleanDisengagedView",
                                  description="Hide the bottom shade and the confidence ball while openpilot isn't engaged.")
+    stopped_mpg = BigParamControl("show mpg when stopped", "ShowStoppedMpg",
+                                  description="While stopped, the speed shows your trip A average mpg instead of 0.")
+    stopped_mpg.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda")
 
     self._scroller.add_widgets([
       show_speed,
       accel_bar,
       brake_lights,
       clean_view,
+      stopped_mpg,
     ])
 
     self._refresh_toggles = (
@@ -29,6 +33,7 @@ class DisplayLayoutMici(NavScroller):
       ("ShowAccelBar", accel_bar),
       ("ShowBrakeLights", brake_lights),
       ("CleanDisengagedView", clean_view),
+      ("ShowStoppedMpg", stopped_mpg),
     )
 
   def show_event(self):

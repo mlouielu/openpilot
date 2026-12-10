@@ -9,7 +9,7 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.mici.onroad.accel_bar import AccelBar
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
-from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -35,9 +35,20 @@ class FontSizes:
   max_speed: int = 36
   set_speed: int = 112
   personality: int = 72
+  mpg_decimal: int = 44
 
 
 FONT_SIZES = FontSizes()
+# Inter's baseline sits this far down a line of text, as a share of the font size (hhea ascent / (ascent - descent)).
+# Text is drawn FONT_SCALE bigger than asked (see gui_app._patch_text_functions), so the baseline is too
+INTER_BASELINE = 2728 / (2728 + 680) * FONT_SCALE
+FUEL_PUMP_SIZE = 0.65  # x the unit text's size
+# Inter's blank margin beside each glyph's ink, as a share of the font size: Bold digits' right, SemiBold digits' left
+# and the SemiBold dot's either side. For spacing the mpg's decimal by what's visible
+INTER_BOLD_DIGIT_RSB = dict(zip('0123456789', (0.05, 0.114, 0.053, 0.052, 0.044, 0.048, 0.05, 0.047, 0.048, 0.048), strict=True))
+INTER_SEMI_BOLD_DIGIT_LSB = dict(zip('0123456789', (0.053, 0.054, 0.06, 0.059, 0.051, 0.066, 0.053, 0.042, 0.053, 0.055), strict=True))
+INTER_SEMI_BOLD_DOT_BEARING = 0.067
+MPG_DECIMAL_GAP = 5  # px of empty space either side of the dot
 SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
 
@@ -75,6 +86,20 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * alpha)), True)
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
+
+
+def _draw_fuel_pump(pos: rl.Vector2, h: float, alpha: float) -> None:
+  """a small fuel pump h tall at pos (top left): body with a window, hose and nozzle, shadowed like the text"""
+  w = h * 0.55
+  for (dx, dy), color in (((0, SHADOW_OFFSET), rl.Color(0, 0, 0, round(255 * 0.5 * alpha))),
+                          ((0, 0), rl.Color(255, 255, 255, round(255 * 0.9 * alpha)))):
+    x, y = pos.x + dx, pos.y + dy
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.25, 4, color)  # body
+    rl.draw_line_ex(rl.Vector2(x + w, y + h * 0.3), rl.Vector2(x + w + h * 0.22, y + h * 0.42), max(2., h * 0.08), color)  # hose
+    rl.draw_line_ex(rl.Vector2(x + w + h * 0.22, y + h * 0.42), rl.Vector2(x + w + h * 0.22, y + h * 0.8), max(2., h * 0.08), color)
+    rl.draw_rectangle_rec(rl.Rectangle(x + w + h * 0.12, y + h * 0.1, h * 0.16, h * 0.22), color)  # nozzle
+  # the window, cut out of the body
+  rl.draw_rectangle_rec(rl.Rectangle(pos.x + w * 0.2, pos.y + h * 0.15, w * 0.6, h * 0.28), rl.Color(0, 0, 0, round(255 * 0.6 * alpha)))
 
 
 class HudRenderer(Widget):
@@ -115,6 +140,8 @@ class HudRenderer(Widget):
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._set_speed_alpha = 0.0
     self._current_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._stopped_mpg_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
+    self._stopped_mpg = 0.
     self._current_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
@@ -272,7 +299,35 @@ class HudRenderer(Widget):
     if alpha < 1e-2:
       return
 
+    # stopped, the speed reads 0 and says nothing: show trip A's average there instead
+    avg = None
+    if ui_state.show_stopped_mpg and ui_state.received_since_started('mazdaFuel'):
+      avg = ui_state.sm['mazdaFuel'].tripAvgMpg or None  # 0: no average yet
+    stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
+    if avg is not None:
+      self._stopped_mpg = avg
+
     speed_text = str(round(self.speed))
     unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
-    _draw_text(self._font_display, speed_text, rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4), FONT_SIZES.current_speed, alpha, rect)
-    _draw_text(self._font_semi_bold, unit_text, rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4), FONT_SIZES.speed_unit, alpha, rect)
+    value_pos = rl.Vector2(rect.x + 13 + 4, rect.y + 3 - 8 - 3 + 4)
+    unit_pos = rl.Vector2(rect.x + 25, rect.y + FONT_SIZES.current_speed - 7 + 4)
+    if (a := alpha * (1 - stopped)) > 1e-2:
+      _draw_text(self._font_display, speed_text, value_pos, FONT_SIZES.current_speed, a, rect)
+      _draw_text(self._font_semi_bold, unit_text, unit_pos, FONT_SIZES.speed_unit, a, rect)
+    if (a := alpha * stopped) > 1e-2:
+      # a small decimal and a fuel pump before the unit, so it can't pass for the speed
+      whole, decimal = f"{self._stopped_mpg:.1f}".split(".")
+      _draw_text(self._font_display, whole, value_pos, FONT_SIZES.current_speed, a, rect)
+      whole_w = measure_text_cached(self._font_display, whole, FONT_SIZES.current_speed).x
+      # the decimal and the pump sit on the baselines of the number and of "mpg"
+      decimal_y = value_pos.y + INTER_BASELINE * (FONT_SIZES.current_speed - FONT_SIZES.mpg_decimal)
+      # spaced by ink, not by the glyphs' boxes: their built-in side margins differ, so the dot looked closer to the decimal
+      big, small = FONT_SIZES.current_speed * FONT_SCALE, FONT_SIZES.mpg_decimal * FONT_SCALE
+      dot_x = value_pos.x + whole_w - INTER_BOLD_DIGIT_RSB[whole[-1]] * big + MPG_DECIMAL_GAP - INTER_SEMI_BOLD_DOT_BEARING * small
+      _draw_text(self._font_semi_bold, ".", rl.Vector2(dot_x, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
+      dot_ink_end = dot_x + measure_text_cached(self._font_semi_bold, ".", FONT_SIZES.mpg_decimal).x - INTER_SEMI_BOLD_DOT_BEARING * small
+      decimal_x = dot_ink_end + MPG_DECIMAL_GAP - INTER_SEMI_BOLD_DIGIT_LSB[decimal] * small
+      _draw_text(self._font_semi_bold, decimal, rl.Vector2(decimal_x, decimal_y), FONT_SIZES.mpg_decimal, a, rect)
+      pump_h = FONT_SIZES.speed_unit * FUEL_PUMP_SIZE
+      _draw_fuel_pump(rl.Vector2(unit_pos.x, unit_pos.y + INTER_BASELINE * FONT_SIZES.speed_unit - pump_h), pump_h, a)
+      _draw_text(self._font_semi_bold, "mpg", rl.Vector2(unit_pos.x + pump_h + 6, unit_pos.y), FONT_SIZES.speed_unit, a, rect)

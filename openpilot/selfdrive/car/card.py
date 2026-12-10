@@ -22,6 +22,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
+from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
 
 REPLAY = "REPLAY" in os.environ
 
@@ -68,7 +69,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'])
-    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights', 'stockAcc'])
+    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights', 'stockAcc', 'mazdaFuel'])
 
     self.can_rcv_cum_timeout_counter = 0
 
@@ -155,6 +156,7 @@ class Car:
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.brake_lights = BrakeLights(self.CP)
     self.stock_acc = StockAcc(self.CP)
+    self.mazda_fuel = MazdaFuel(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -176,6 +178,7 @@ class Car:
 
     self.brake_lights.update(can_list)
     self.stock_acc.update(can_list)
+    self.mazda_fuel.update(can_list)
 
     self.sm.update(0)
 
@@ -235,6 +238,13 @@ class Car:
     sa_send.stockAcc.active = self.stock_acc.available and CS.cruiseState.enabled
     sa_send.stockAcc.accelCmd = self.stock_acc.accel_cmd
     self.pm.send('stockAcc', sa_send)
+
+    # the trip average changes once a minute, 10 Hz is plenty
+    if self.mazda_fuel.enabled and self.sm.frame % 10 == 0:
+      mf_send = messaging.new_message('mazdaFuel')
+      mf_send.valid = CS.canValid
+      mf_send.mazdaFuel.tripAvgMpg = self.mazda_fuel.trip_avg_mpg
+      self.pm.send('mazdaFuel', mf_send)
 
     if RD is not None:
       tracks_msg = messaging.new_message('radarTracks')

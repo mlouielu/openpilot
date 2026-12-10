@@ -24,7 +24,8 @@ struct StockAcc @0xaedffd8f31e7b55d {
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {
 }
 
-struct CustomReserved3 @0xda96579883444c35 {
+struct MazdaFuel @0xda96579883444c35 {
+  tripAvgMpg @0 :Float32;  # the cluster's trip A average (0x4f3 bytes 4-5), updated once a minute, 0 when it has none
 }
 
 struct CustomReserved4 @0x80ae746ee2596b11 {
