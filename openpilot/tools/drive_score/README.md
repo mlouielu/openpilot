@@ -25,6 +25,8 @@ For each segment directory, the rlog is used if there is one, otherwise the qlog
 | Lane changes | model lane lines jump a lane width above 43 km/h, no turn | lateral accel above the road's curvature 0.8 → 2.0, lateral jerk 1.0 → 3.0, blinker before crossing 2.0 → 0 s |
 | Stops | standstill after ≥ 5 m/s | peak decel 2.0 → 4.0 m/s², decel in the last 0.5 s 0.8 → 2.5, jerk around the stop 2.0 → 6.0 m/s³ |
 
+Every table is split into **city**, **highway** and **combined** rows. A moment counts as highway when the average speed over the surrounding minute is above 72 km/h (45 mph), so a slowdown on the highway stays highway and a quick burst of speed in town stays city. Each event takes the road type of most of its duration. A highway traffic jam slow enough to bring that average under 72 km/h counts as city.
+
 Each metric is graded 100 at "good" and 0 at "bad", linear between; an event scores the mean of its grades, and the overall score is the mean of the categories. Thresholds live in `LIMITS` at the top of the script.
 
 ## Signals

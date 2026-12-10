@@ -52,6 +52,9 @@ LANE_CHANGE_WINDOW = 4.    # s each side of the line crossing
 STOP_ENTRY_SPEED = 5.      # m/s, a stop must come from at least this speed
 FOLLOW_MIN_SPEED = 5.      # m/s
 CLOSE_CALL_TTC = 3.        # s
+HIGHWAY_SPEED = 20.        # m/s (~72 km/h, 45 mph), 1-minute average speed above this is highway
+HIGHWAY_WINDOW = 60.       # s
+ROADS = ('city', 'highway', 'combined')
 
 
 def extract(lr):
@@ -166,6 +169,8 @@ class Drive:
     self.valid = self._fresh(cs[:, 0], 0.5)
 
     self.v = np.interp(self.t, cs[:, 0], cs[:, 1])
+    # sustained speed, so a slowdown on the highway stays highway and a quick city sprint stays city
+    self.road = np.where(smooth(self.v, HIGHWAY_WINDOW) > HIGHWAY_SPEED, 'highway', 'city')
     self.a = smooth(np.interp(self.t, cs[:, 0], cs[:, 2]), 0.3)
     self.jlong = np.gradient(self.a, DT)
     left_blinker, right_blinker = self._hold(cs, 4) > 0.5, self._hold(cs, 5) > 0.5
@@ -234,7 +239,7 @@ def event(drive, kind, s, e, actor, metrics, **info):
   if 'signal_lead_s' in limits and metrics.get('signal_lead_s') is None:
     grades.append(0.)  # lane change without a blinker
   return {'kind': kind, 'time': round(float(drive.t[s] - drive.t0), 1), 'duration': round(float((e - s) * DT), 1),
-          'actor': actor, 'score': round(float(np.mean(grades)), 1),
+          'road': majority(drive.road[s:max(e, s + 1)]), 'actor': actor, 'score': round(float(np.mean(grades)), 1),
           **{k: (None if v is None else round(float(v), 2)) for k, v in metrics.items()}, **info}
 
 
@@ -245,29 +250,32 @@ def following(drive):
   closing = drive.v - drive.v_lead
   ttc = np.where(mask & (closing > 0.5), drive.d_rel / np.maximum(closing, 0.5), np.inf)
 
-  summary = {}
-  for actor in np.unique(drive.long_actor[mask]):
-    m = mask & (drive.long_actor == actor)
-    hw = headway[m]
-    summary[str(actor)] = {
-      'time_following_s': round(float(m.sum() * DT), 1),
-      'median_headway_s': round(float(np.median(hw)), 2),
-      'p10_headway_s': round(float(np.percentile(hw, 10)), 2),
-      'pct_below_1s': round(float(np.mean(hw < 1.0) * 100), 1),
-      'pct_below_2s': round(float(np.mean(hw < 2.0) * 100), 1),
-      'median_gap_m': round(float(np.median(drive.d_rel[m])), 1),
-      'score': round(float(np.mean([grade(h, *LIMITS['headway_s']) for h in hw])), 1),
-    }
+  summary = defaultdict(dict)
+  for road in ROADS:
+    road_mask = mask if road == 'combined' else mask & (drive.road == road)
+    for actor in np.unique(drive.long_actor[road_mask]):
+      m = road_mask & (drive.long_actor == actor)
+      hw = headway[m]
+      summary[road][str(actor)] = {
+        'time_following_s': round(float(m.sum() * DT), 1),
+        'median_headway_s': round(float(np.median(hw)), 2),
+        'p10_headway_s': round(float(np.percentile(hw, 10)), 2),
+        'pct_below_1s': round(float(np.mean(hw < 1.0) * 100), 1),
+        'pct_below_2s': round(float(np.mean(hw < 2.0) * 100), 1),
+        'median_gap_m': round(float(np.median(drive.d_rel[m])), 1),
+        'score': round(float(np.mean([grade(h, *LIMITS['headway_s']) for h in hw])), 1),
+      }
 
   close_calls = []
   for s, e in runs(ttc < CLOSE_CALL_TTC, max_gap=int(1 / DT)):
     if e - s < int(0.5 / DT):
       continue
     i = s + int(np.argmin(ttc[s:e]))
-    close_calls.append({'time': round(float(drive.t[s] - drive.t0), 1), 'actor': majority(drive.long_actor[s:e]),
+    close_calls.append({'time': round(float(drive.t[s] - drive.t0), 1), 'road': majority(drive.road[s:e]),
+                        'actor': majority(drive.long_actor[s:e]),
                         'min_ttc_s': round(float(ttc[i]), 2), 'gap_m': round(float(drive.d_rel[i]), 1),
                         'speed_mph': round(float(drive.v[i] * MPH), 1), 'headway_s': round(float(headway[i]), 2)})
-  return summary, close_calls
+  return dict(summary), close_calls
 
 
 def turns(drive):
@@ -363,26 +371,50 @@ def fmt_time(s):
   return f"{int(s // 60)}:{s % 60:04.1f}"
 
 
+def group(events):
+  """{road: {actor: [events]}} for city, highway and both combined."""
+  out = {}
+  for road in ROADS:
+    by_actor = defaultdict(list)
+    for ev in events:
+      if road in ('combined', ev['road']):
+        by_actor[ev['actor']].append(ev)
+    if by_actor:
+      out[road] = dict(sorted(by_actor.items()))
+  return out
+
+
 def print_events(title, events, metrics, show_all, worst):
   print(f"\n== {title} ==")
   if not events:
     print("  none found")
     return
-  by_actor = defaultdict(list)
-  for ev in events:
-    by_actor[ev['actor']].append(ev)
   rows = []
-  for actor, evs in sorted(by_actor.items()):
-    rows.append([actor, len(evs), np.mean([e['score'] for e in evs])] +
-                [np.median([e[m] for e in evs if e[m] is not None]) if any(e[m] is not None for e in evs) else '-' for m in metrics])
-  print(tabulate(rows, headers=['driver', 'count', 'score'] + [f"median {m}" for m in metrics], floatfmt='.2f'))
+  for road, by_actor in group(events).items():
+    for actor, evs in by_actor.items():
+      rows.append([road, actor, len(evs), np.mean([e['score'] for e in evs])] +
+                  [np.median([e[m] for e in evs if e[m] is not None]) if any(e[m] is not None for e in evs) else '-' for m in metrics])
+  print(tabulate(rows, headers=['road', 'driver', 'count', 'score'] + [f"median {m}" for m in metrics], floatfmt='.2f'))
 
   listed = sorted(events, key=lambda e: e['time']) if show_all else sorted(events, key=lambda e: e['score'])[:worst]
   if listed:
     print(f"\n  {'all' if show_all else 'worst'} events:")
-    extra = [k for k in listed[0] if k not in ('kind', 'time', 'duration', 'actor', 'score', *metrics)]
-    rows = [[fmt_time(e['time']), e['kind'], e['actor'], e['score']] + [e[m] for m in metrics] + [e[k] for k in extra] for e in listed]
-    print(tabulate(rows, headers=['time', 'kind', 'driver', 'score', *metrics, *extra], floatfmt='.2f'))
+    extra = [k for k in listed[0] if k not in ('kind', 'time', 'duration', 'road', 'actor', 'score', *metrics)]
+    rows = [[fmt_time(e['time']), e['kind'], e['road'], e['actor'], e['score']] + [e[m] for m in metrics] + [e[k] for k in extra] for e in listed]
+    print(tabulate(rows, headers=['time', 'kind', 'road', 'driver', 'score', *metrics, *extra], floatfmt='.2f'))
+
+
+def overall(results):
+  """{road: {actor: score}}, each the mean of the category scores that road and driver have."""
+  categories = defaultdict(lambda: defaultdict(list))
+  for road, by_actor in results['following'].items():
+    for actor, s in by_actor.items():
+      categories[road][actor].append(s['score'])
+  for key in ('city_turns', 'curves', 'lane_changes', 'stops'):
+    for road, by_actor in group(results[key]).items():
+      for actor, evs in by_actor.items():
+        categories[road][actor].append(np.mean([e['score'] for e in evs]))
+  return {road: {a: round(float(np.mean(s)), 1) for a, s in sorted(categories[road].items())} for road in ROADS if road in categories}
 
 
 def main():
@@ -417,8 +449,9 @@ def main():
 
   print("\n== Following distance ==")
   if follow_summary:
-    keys = list(next(iter(follow_summary.values())))
-    print(tabulate([[a, *s.values()] for a, s in follow_summary.items()], headers=['driver', *keys], floatfmt='.2f'))
+    rows = [[road, a, *s.values()] for road, by_actor in follow_summary.items() for a, s in by_actor.items()]
+    keys = list(next(iter(follow_summary['combined'].values())))
+    print(tabulate(rows, headers=['road', 'driver', *keys], floatfmt='.2f'))
   else:
     print("  no lead car followed")
   if close_calls:
@@ -431,19 +464,10 @@ def main():
     metrics = list(LIMITS[kind]) if kind else []
     print_events(title, events, metrics, args.all, args.worst)
 
-  # overall: mean of the category scores each driver has
-  overall = defaultdict(list)
-  for actor, s in follow_summary.items():
-    overall[actor].append(s['score'])
-  for key in ('city_turns', 'curves', 'lane_changes', 'stops'):
-    by_actor = defaultdict(list)
-    for e in results[key]:
-      by_actor[e['actor']].append(e['score'])
-    for actor, scores in by_actor.items():
-      overall[actor].append(np.mean(scores))
-  results['overall'] = {a: round(float(np.mean(s)), 1) for a, s in overall.items()}
+  results['overall'] = overall(results)
   print("\n== Overall (0-100, mean of categories) ==")
-  print(tabulate([[a, s] for a, s in results['overall'].items()], headers=['driver', 'score'], floatfmt='.1f'))
+  print(tabulate([[road, a, s] for road, by_actor in results['overall'].items() for a, s in by_actor.items()],
+                 headers=['road', 'driver', 'score'], floatfmt='.1f'))
 
   if args.json:
     with open(args.json, 'w') as f:
