@@ -15,6 +15,7 @@ ROAD_ENCODE_IDX = ('narrowRoadEncodeIdx', 'roadEncodeIdx')
 
 WHITE, LIGHTGRAY, GRAY = (255, 255, 255), (200, 200, 200), (130, 130, 130)
 GREEN, RED, YELLOW, BLUE, SALMON = (70, 200, 90), (230, 60, 50), (255, 210, 60), (80, 170, 255), (255, 120, 100)
+DARK = (60, 60, 66)  # an indicator that's off
 
 # Mazda pedal signals on bus 0 that carState only has as booleans
 MAZDA_GAS = (0x202, 39, 10, 0.1)  # ENGINE_DATA.PEDAL_GAS, %
@@ -53,7 +54,7 @@ def segment_start(msgs):
 
 
 def load_driver_data(log_paths, first_segment):
-  data = {k: ([], []) for k in ('v', 'a', 'gas', 'brake', 'cruise', 'engaged', 'gas_pct', 'brake_p')}
+  data = {k: ([], []) for k in ('v', 'a', 'gas', 'brake', 'cruise', 'engaged', 'gas_pct', 'brake_p', 'steer', 'left', 'right', 'brake_light')}
   brand = None
 
   def add(key, t, value):
@@ -78,6 +79,11 @@ def load_driver_data(log_paths, first_segment):
         add('gas', t, cs.gasPressed)
         add('brake', t, cs.brakePressed)
         add('cruise', t, cs.cruiseState.enabled)
+        add('steer', t, cs.steeringAngleDeg)
+        add('left', t, cs.leftBlinker)
+        add('right', t, cs.rightBlinker)
+      elif which == 'brakeLights':
+        add('brake_light', t, m.brakeLights.on)
       elif which == 'selfdriveState':
         add('engaged', t, m.selfdriveState.enabled)
       elif which == 'can' and brand == 'mazda':
@@ -89,6 +95,8 @@ def load_driver_data(log_paths, first_segment):
               add(key, t, motorola(bytes(c.dat), start, size) * scale)
 
   series = {k: Series(*v) for k, v in data.items()}
+  if not series['brake_light']:  # drives recorded before brakeLights: the pedal
+    series['brake_light'] = series['brake']
   if series['brake_p']:
     series['brake_p'].values = np.maximum(series['brake_p'].values - MAZDA_BRAKE_RELEASED, 0)
   return series
@@ -150,6 +158,23 @@ def describe(r, metric):
   return lines
 
 
+def wheel_lines(cx, cy, r, angle_deg):
+  """a steering wheel turned by angle_deg (positive = left, counterclockwise): [(x0, y0, x1, y1)] spokes and the top marker's center"""
+  th = np.radians(angle_deg)
+  def at(deg, rr):
+    a = np.radians(deg) - th  # screen angles go clockwise with y down
+    return cx + rr * np.cos(a), cy + rr * np.sin(a)
+  spokes = [(cx, cy, *at(deg, r)) for deg in (0, 90, 180)]
+  return spokes, at(270, r)
+
+
+def arrow_lines(cx, cy, size, left):
+  """a turn signal chevron with a tail, pointing left or right"""
+  d = -1 if left else 1
+  tip = (cx + d * size / 2, cy)
+  return [(*tip, cx - d * size / 6, cy - size / 2), (*tip, cx - d * size / 6, cy + size / 2), (*tip, cx - d * size / 2, cy)]
+
+
 def dump(series, start, end, step=0.25):
   print(f"brand signals: gas_pct {len(series['gas_pct'].t)} samples, brake_p {len(series['brake_p'].t)} samples")
   for k, s in series.items():
@@ -160,10 +185,12 @@ def dump(series, start, end, step=0.25):
             + (f", min {vals.min():7.2f} max {vals.max():7.2f}" if m.any() else ""))
     else:
       print(f"  {k:8s} none")
-  print(f"{'t':>8s} {'mph':>5s} {'a':>5s} {'gas':>3s} {'gas%':>5s} {'brk':>3s} {'brk_p':>5s} {'op':>2s} {'acc':>3s}")
+  print("{:>8s} {:>5s} {:>5s} {:>3s} {:>5s} {:>3s} {:>5s} {:>2s} {:>3s} {:>6s} {:>2s} {:>2s} {:>3s}".format(
+    't', 'mph', 'a', 'gas', 'gas%', 'brk', 'brk_p', 'op', 'acc', 'steer', 'L', 'R', 'bl'))
   for t in np.arange(start, end, step):
-    row = [t, series['v'].at(t) * MS_TO_MPH, series['a'].at(t)] + [series[k].at(t) for k in ('gas', 'gas_pct', 'brake', 'brake_p', 'engaged', 'cruise')]
-    print("{:8.2f} {:5.1f} {:5.1f} {:3.0f} {:5.1f} {:3.0f} {:5.0f} {:2.0f} {:3.0f}".format(*row))
+    keys = ('gas', 'gas_pct', 'brake', 'brake_p', 'engaged', 'cruise', 'steer', 'left', 'right', 'brake_light')
+    row = [t, series['v'].at(t) * MS_TO_MPH, series['a'].at(t)] + [series[k].at(t) for k in keys]
+    print("{:8.2f} {:5.1f} {:5.1f} {:3.0f} {:5.1f} {:3.0f} {:5.0f} {:2.0f} {:3.0f} {:6.1f} {:2.0f} {:2.0f} {:3.0f}".format(*row))
 
 
 class DriverOverlay:
@@ -181,6 +208,7 @@ class DriverOverlay:
       'speed': s['v'].at(t) * (MS_TO_KPH if metric else MS_TO_MPH), 'unit': 'km/h' if metric else 'mph', 'a': s['a'].at(t),
       'gas': gas, 'brake': brake,
       'engaged': bool(s['engaged'].at(t)) if s['engaged'] else False, 'cruise': bool(s['cruise'].at(t)),
+      'steer': s['steer'].at(t), 'left': bool(s['left'].at(t)), 'right': bool(s['right'].at(t)), 'brake_light': bool(s['brake_light'].at(t)),
     }
     if s['gas_pct']:
       pct = s['gas_pct'].at(t)
@@ -235,7 +263,7 @@ class DriverOverlay:
     st = self.state(t, metric)
 
     # panel, bottom left
-    w, h = int(820 * k), int(450 * k)
+    w, h = int(820 * k), int(540 * k)
     x0, y0 = pad, gui_app.height - h - pad
     rl.draw_rectangle(x0, y0, w, h, bg)
     x, y = x0 + pad, y0 + pad
@@ -252,7 +280,24 @@ class DriverOverlay:
 
     text(f"openpilot {'ENGAGED' if st['engaged'] else 'off'}", x, y, size, BLUE if st['engaged'] else GRAY)
     text(f"cruise {'on' if st['cruise'] else 'off'}", x + int(460 * k), y, size, WHITE if st['cruise'] else GRAY)
-    y += size + int(12 * k)
+    y += size + int(18 * k)
+
+    # steering wheel, turn signals, brake light
+    r, cy = 34 * k, y + 36 * k
+    cx = x + r
+    rl.draw_ring(rl.Vector2(cx, cy), r - 7 * k, r, 0, 360, 48, color(WHITE))
+    spokes, marker = wheel_lines(cx, cy, r - 3 * k, st['steer'])
+    for x0, y0, x1, y1 in spokes:
+      rl.draw_line_ex(rl.Vector2(x0, y0), rl.Vector2(x1, y1), 6 * k, color(WHITE))
+    rl.draw_circle_v(rl.Vector2(*marker), 7 * k, color(YELLOW))
+    text(f"{st['steer']:+.0f}°", int(cx + r + 16 * k), int(cy - size / 2), size, WHITE)
+    for left, ax in ((True, x + 360 * k), (False, x + 720 * k)):
+      on = st['left'] if left else st['right']
+      for x0, y0, x1, y1 in arrow_lines(ax, cy, 52 * k, left):
+        rl.draw_line_ex(rl.Vector2(x0, y0), rl.Vector2(x1, y1), 10 * k, color(GREEN if on else DARK))
+    lamp = rl.Rectangle(x + 430 * k, cy - 16 * k, 220 * k, 32 * k)
+    rl.draw_rectangle_rounded(lamp, 0.8, 8, color(RED if st['brake_light'] else DARK))
+    y += int(84 * k)
     text(f"t {t:7.2f} s", x, y, size, LIGHTGRAY)
 
     # reaction, bottom right

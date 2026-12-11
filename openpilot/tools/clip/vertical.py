@@ -7,7 +7,7 @@ from importlib.resources import files
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from openpilot.tools.clip.driver_overlay import BLUE, GRAY, GREEN, LIGHTGRAY, RED, SALMON, WHITE, DriverOverlay
+from openpilot.tools.clip.driver_overlay import BLUE, DARK, GRAY, GREEN, LIGHTGRAY, RED, SALMON, WHITE, YELLOW, DriverOverlay, arrow_lines, wheel_lines
 from openpilot.tools.replay.audio_player import pcm_ffmpeg
 
 W, H = 1080, 1920
@@ -38,10 +38,15 @@ class Story:
     self.label_font = font("Inter-SemiBold.ttf", 44 if cabin else 58)
     self.small_font = font("Inter-Medium.ttf", 40 if cabin else 50)
     self.reaction_fonts = [font("Inter-Bold.ttf", s) for s in ((44, 40, 36, 32) if cabin else (56, 50, 44, 38))]
+    self.indicator_font = font("Inter-SemiBold.ttf", 40)
 
   def frame(self, t) -> bytes:
-    img = Image.new("RGB", (W, H), BG)
+    """RGBA, laid over the videos: clear where they show, except for the indicators along the bottom of the road video"""
+    img = Image.new("RGBA", (W, H), (*BG, 255))
     d = ImageDraw.Draw(img)
+    d.rectangle((0, self.video_y, W - 1, self.video_y + self.video_h - 1), fill=(0, 0, 0, 0))
+    if self.cabin_y is not None:
+      d.rectangle((0, self.cabin_y, W - 1, self.cabin_y + CABIN_H - 1), fill=(0, 0, 0, 0))
 
     if self.title:
       d.text((W // 2, SAFE_TOP), self.title, font=self.title_font, fill=WHITE, anchor="mt")
@@ -49,11 +54,31 @@ class Story:
     d.text((W // 2, self.header - 20), f"{ms // 60000:02d}:{ms % 60000 / 1000:06.3f}", font=self.clock_font, fill=WHITE, anchor="mb")
 
     if self.overlay is not None:
+      self._indicators(d, self.overlay.state(t, self.metric), self.video_y + self.video_h - 112)
       if self.cabin:
         self._compact_panel(d, self.overlay, t, self.panel_y)
       else:
         self._panel(d, self.overlay, t, self.panel_y)
     return img.tobytes()
+
+  def _indicators(self, d, st, y):
+    """turn signals, steering wheel and brake light on a pill, like a dashboard"""
+    w, h = 660, 96
+    x0 = (W - w) // 2
+    d.rounded_rectangle((x0, y, x0 + w, y + h), radius=h // 2, fill=(0, 0, 0, 160))
+    cy = y + h // 2
+    for left, ax in ((True, x0 + 66), (False, x0 + w - 66)):
+      on = st['left'] if left else st['right']
+      for x_0, y_0, x_1, y_1 in arrow_lines(ax, cy, 56, left):
+        d.line((x_0, y_0, x_1, y_1), fill=GREEN if on else DARK, width=11, joint="curve")
+    r, cx = 34, x0 + 170
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=WHITE, width=7)
+    spokes, (mx, my) = wheel_lines(cx, cy, r - 3, st['steer'])
+    for x_0, y_0, x_1, y_1 in spokes:
+      d.line((x_0, y_0, x_1, y_1), fill=WHITE, width=6)
+    d.ellipse((mx - 7, my - 7, mx + 7, my + 7), fill=YELLOW)
+    d.text((cx + r + 14, cy), f"{st['steer']:+.0f}°", font=self.indicator_font, fill=WHITE, anchor="lm")
+    d.rounded_rectangle((x0 + 380, cy - 16, x0 + 530, cy + 16), radius=16, fill=RED if st['brake_light'] else DARK)
 
   def _reaction_font(self, d, overlay: DriverOverlay):
     # the largest size that fits every line, so it doesn't jump as lines appear
@@ -153,8 +178,9 @@ def make_vertical(video, story: Story, times, fps, cabin_files=None, cabin_start
   """lay the rendered clip out on story frames, replacing it. cabin_files: the clip's dcamera.hevc files in order, starting
   cabin_start_frame frames into the first"""
   tmp = f"{video}.vertical.mp4"
-  inputs = ['-i', video, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(fps), '-i', 'pipe:0']
-  graph = f'[0:v]scale={W}:{story.video_h}[v];[1:v][v]overlay=0:{story.video_y}:shortest=1[s]'
+  inputs = ['-i', video, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{W}x{H}', '-r', str(fps), '-i', 'pipe:0']
+  # videos on a plain background, then the story frame (clear over the videos) on top
+  graph = f'color=c=0x{BG[0]:02x}{BG[1]:02x}{BG[2]:02x}:s={W}x{H}:r={fps}[bg];[0:v]scale={W}:{story.video_h}[v];[bg][v]overlay=0:{story.video_y}:shortest=1[s]'
   if cabin_files and story.cabin_y is not None:
     # raw hevc has no timestamps: number the frames at fps, cut the clip's frames, mirror it like the device does
     inputs += ['-f', 'hevc', '-r', str(fps), '-i', 'concat:' + '|'.join(cabin_files)]
@@ -164,7 +190,7 @@ def make_vertical(video, story: Story, times, fps, cabin_files=None, cabin_start
     out = '[s2]'
   else:
     out = '[s]'
-  graph += f';{out}format=yuv420p[out]'
+  graph += f';{out}[1:v]overlay=0:0:shortest=1,format=yuv420p[out]'
   cmd = [pcm_ffmpeg(), '-v', 'warning', '-y', *inputs, '-filter_complex', graph,
          '-map', '[out]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', str(fps), tmp]
   proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
