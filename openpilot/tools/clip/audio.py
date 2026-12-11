@@ -46,3 +46,27 @@ def mux_audio(video, samples):
          '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k', '-shortest', tmp]
   subprocess.run(cmd, input=samples.astype(np.float32).tobytes(), check=True)
   os.replace(tmp, video)
+
+
+if __name__ == "__main__":
+  import argparse
+  parser = argparse.ArgumentParser(description="show where a segment's audio.ts lands on the clip timeline, and how loud it is")
+  parser.add_argument("segment_dir", help="a <route>--<n> folder with rlog and audio.ts")
+  args = parser.parse_args()
+  seg_dir = args.segment_dir.rstrip("/")
+  seg = int(seg_dir.rsplit("--", 1)[1])
+  audio_path = os.path.join(seg_dir, "audio.ts")
+  log_path = next(os.path.join(seg_dir, f) for f in ("rlog.zst", "rlog.bz2", "rlog") if os.path.exists(os.path.join(seg_dir, f)))
+  start_s, sr = probe(audio_path) or (float("nan"), 0)
+  t0 = segment_start(list(LogReader(log_path))) / 1e9
+  delta = (start_s - t0) % PTS_WRAP
+  if delta > PTS_WRAP / 2:
+    delta -= PTS_WRAP
+  samples = decode(audio_path, RATE)
+  print(f"audio.ts starts at {start_s:.3f} s (pts clock), {sr} Hz, {len(samples) / RATE:.1f} s long")
+  print(f"first video frame at {t0:.3f} s since boot ({t0 % PTS_WRAP:.3f} s on the pts clock)")
+  print(f"audio starts {delta:+.3f} s from the first frame: route time {seg * 60 + delta:.2f} to {seg * 60 + delta + len(samples) / RATE:.2f} s")
+  for i in range(0, len(samples), 5 * RATE):
+    block = samples[i:i + 5 * RATE]
+    rms, peak = float(np.sqrt(np.mean(block ** 2))), float(np.abs(block).max())
+    print(f"  {seg * 60 + delta + i / RATE:8.1f} s  rms {rms:.4f} ({20 * np.log10(max(rms, 1e-9)):6.1f} dBFS)  peak {peak:.3f}")
