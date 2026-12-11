@@ -63,6 +63,7 @@ def parse_args():
   parser.add_argument("--driver", action="store_true", help="Show speed, gas, brake and engagement")
   parser.add_argument("--seen", type=route_time, help="When something was first seen, seconds or mm:ss.fff; shows the reaction time (implies --driver)")
   parser.add_argument("--no-audio", action="store_true", help="Leave out the audio from local audio.ts files")
+  parser.add_argument("--vertical", action="store_true", help="1080x1920 for phone stories: clock on top, the clip in the middle, driver panel below")
   parser.add_argument("--audio-offset", type=float, default=0.0, help="Shift the audio by this many seconds")
   args = parser.parse_args()
   args.driver = args.driver or args.seen is not None
@@ -344,7 +345,7 @@ def render_overlays(gui_app, font, big, metadata, title, start_time, frame_idx, 
 
 def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless: bool = True, big: bool = False,
          title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False,
-         driver: bool = False, seen: float | None = None, audio: bool = True, audio_offset: float = 0.0):
+         driver: bool = False, seen: float | None = None, audio: bool = True, audio_offset: float = 0.0, vertical: bool = False):
   timer, duration = Timer(), end - start
 
   import raylib_nb as rl
@@ -413,8 +414,9 @@ def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless:
         ui_state.update()
         if should_render:
           road_view.render()
-          render_overlays(gui_app, font, big, metadata, title, start, frame_idx, show_metadata, show_time)
-          if driver_overlay:
+          # vertical puts the title, clock and driver panel around the video instead
+          render_overlays(gui_app, font, big, metadata, None if vertical else title, start, frame_idx, show_metadata, show_time and not vertical)
+          if driver_overlay and not vertical:
             driver_overlay.render(gui_app, font, start + frame_idx / FRAMERATE, ui_state.is_metric)
         frame_idx += 1
         pbar.update(1)
@@ -425,6 +427,13 @@ def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless:
       wide_frame_queue.stop()
     gui_app.close()
     timer.lap("ffmpeg")
+
+  if vertical:
+    from openpilot.tools.clip.vertical import Story, make_vertical
+    w, h = get_frame_dimensions(os.environ["RECORD_OUTPUT"])
+    story = Story(w, h, driver_overlay, title, ui_state.is_metric)
+    make_vertical(os.environ["RECORD_OUTPUT"], story, [start + i / FRAMERATE for i in range(len(message_chunks))], FRAMERATE)
+    timer.lap("vertical")
 
   if audio and isinstance(route, LocalRoute):
     from openpilot.tools.clip.audio import clip_audio, mux_audio
@@ -450,7 +459,7 @@ def main():
   setup_env(args.output, big=args.big, speed=args.speed, target_mb=args.file_size, duration=args.end - args.start, headless=headless)
   clip(load_route(args.route, args.data_dir), args.output, args.start, args.end, headless,
        args.big, args.title, not args.no_metadata, not args.no_time_overlay, args.qcam, args.driver, args.seen,
-       not args.no_audio and args.speed == 1, args.audio_offset)
+       not args.no_audio and args.speed == 1, args.audio_offset, args.vertical)
 
 
 if __name__ == "__main__":

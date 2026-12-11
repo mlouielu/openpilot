@@ -13,6 +13,9 @@ MS_TO_MPH, MS_TO_KPH = 2.236936, 3.6
 FRAME_NS = 50_000_000  # road camera, 20 fps
 ROAD_ENCODE_IDX = ('narrowRoadEncodeIdx', 'roadEncodeIdx')
 
+WHITE, LIGHTGRAY, GRAY = (255, 255, 255), (200, 200, 200), (130, 130, 130)
+GREEN, RED, YELLOW, BLUE, SALMON = (70, 200, 90), (230, 60, 50), (255, 210, 60), (80, 170, 255), (255, 120, 100)
+
 # Mazda pedal signals on bus 0 that carState only has as booleans
 MAZDA_GAS = (0x202, 39, 10, 0.1)  # ENGINE_DATA.PEDAL_GAS, %
 MAZDA_BRAKE = (0x78, 25, 10, 1.0)  # BRAKE.BRAKE_PRESSURE, raw
@@ -170,6 +173,42 @@ class DriverOverlay:
     brake_p = series['brake_p']
     self.brake_max = max(float(brake_p.values.max()), 1.0) if brake_p else 1.0
 
+  def state(self, t, metric):
+    """what the panel shows at route time t"""
+    s = self.s
+    gas, brake = bool(s['gas'].at(t)), bool(s['brake'].at(t))
+    st = {
+      'speed': s['v'].at(t) * (MS_TO_KPH if metric else MS_TO_MPH), 'unit': 'km/h' if metric else 'mph', 'a': s['a'].at(t),
+      'gas': gas, 'brake': brake,
+      'engaged': bool(s['engaged'].at(t)) if s['engaged'] else False, 'cruise': bool(s['cruise'].at(t)),
+    }
+    if s['gas_pct']:
+      pct = s['gas_pct'].at(t)
+      st['gas_frac'], st['gas_text'] = pct / 100, f"{pct:.0f}%"
+    else:
+      st['gas_frac'], st['gas_text'] = float(gas), 'ON' if gas else 'off'
+    if s['brake_p']:
+      p = s['brake_p'].at(t)
+      st['brake_frac'], st['brake_text'] = p / self.brake_max, f"{p:.0f}"
+    else:
+      st['brake_frac'], st['brake_text'] = float(brake), 'ON' if brake else 'off'
+    return st
+
+  def reaction_lines(self, t):
+    """[(text, color)] of the reaction so far at route time t"""
+    r = self.reaction
+    if r is None or t < r['seen']:
+      return []
+    lines = [(f"SEEN +{min(t, r['brake'] or np.inf) - r['seen']:.2f} s", YELLOW)]
+    if r['gas_off'] is not None and t >= r['gas_off']:
+      lines.append((f"off gas  {r['gas_off'] - r['seen']:.2f} s", WHITE))
+    if r['brake'] is not None and t >= r['brake']:
+      lines.append(('already braking' if r['braking_already'] else f"BRAKE  {r['brake'] - r['seen']:.2f} s", RED))
+    if r['stop'] is not None and t >= r['stop']:
+      what = 'STOPPED' if r['standstill'] else 'slowest'
+      lines.append((f"{what}  {r['stop'] - r['brake']:.1f} s / {r['brake_dist']:.1f} m after brake", WHITE))
+    return lines
+
   def render(self, gui_app, font, t, metric):
     import raylib_nb as rl
     from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -178,79 +217,52 @@ class DriverOverlay:
     pad, size, big = int(24 * k), int(44 * k), int(110 * k)
     bg = rl.Color(0, 0, 0, 150)
 
-    def text(s, x, y, sz, color=rl.WHITE):
-      rl.draw_text_ex(font, s, rl.Vector2(x, y), sz, 0, color)
+    def color(c, a=255):
+      return rl.Color(*c, a)
+
+    def text(s, x, y, sz, c=WHITE):
+      rl.draw_text_ex(font, s, rl.Vector2(x, y), sz, 0, color(c))
       return int(measure_text_cached(font, s, sz).x)
 
-    def bar(label, x, y, w, h, frac, value_text, color, active):
-      text(label, x, y, size, color if active else rl.GRAY)
+    def bar(label, x, y, w, h, frac, value_text, c, active):
+      text(label, x, y, size, c if active else GRAY)
       bx = x + int(180 * k)
       rl.draw_rectangle(bx, y + int(6 * k), w, h, rl.Color(255, 255, 255, 40))
-      rl.draw_rectangle(bx, y + int(6 * k), int(w * min(max(frac, 0.0), 1.0)), h, color if active else rl.Color(color.r, color.g, color.b, 110))
-      text(value_text, bx + w + pad, y, size, rl.WHITE if active else rl.GRAY)
+      rl.draw_rectangle(bx, y + int(6 * k), int(w * min(max(frac, 0.0), 1.0)), h, color(c, 255 if active else 110))
+      text(value_text, bx + w + pad, y, size, WHITE if active else GRAY)
 
-    s = self.s
-    v, a = s['v'].at(t), s['a'].at(t)
-    gas, brake = bool(s['gas'].at(t)), bool(s['brake'].at(t))
-    engaged, cruise = bool(s['engaged'].at(t)) if s['engaged'] else False, bool(s['cruise'].at(t))
+    st = self.state(t, metric)
 
     # panel, bottom left
     w, h = int(820 * k), int(450 * k)
     x0, y0 = pad, gui_app.height - h - pad
     rl.draw_rectangle(x0, y0, w, h, bg)
     x, y = x0 + pad, y0 + pad
-    speed = v * (MS_TO_KPH if metric else MS_TO_MPH)
-    sw = text(f"{speed:.0f}", x, y, big)
-    text('km/h' if metric else 'mph', x + sw + int(12 * k), y + big - size - int(10 * k), size, rl.LIGHTGRAY)
-    text(f"{a:+.1f} m/s²", x + int(430 * k), y + big - size - int(10 * k), size, rl.Color(255, 120, 100, 255) if a < -2 else rl.LIGHTGRAY)
+    sw = text(f"{st['speed']:.0f}", x, y, big)
+    text(st['unit'], x + sw + int(12 * k), y + big - size - int(10 * k), size, LIGHTGRAY)
+    text(f"{st['a']:+.1f} m/s²", x + int(430 * k), y + big - size - int(10 * k), size, SALMON if st['a'] < -2 else LIGHTGRAY)
     y += big + int(16 * k)
 
     bar_w, bar_h = int(380 * k), int(34 * k)
-    green, red = rl.Color(70, 200, 90, 255), rl.Color(230, 60, 50, 255)
-    if s['gas_pct']:
-      pct = s['gas_pct'].at(t)
-      bar('GAS', x, y, bar_w, bar_h, pct / 100, f"{pct:.0f}%", green, gas)
-    else:
-      bar('GAS', x, y, bar_w, bar_h, float(gas), 'ON' if gas else 'off', green, gas)
+    bar('GAS', x, y, bar_w, bar_h, st['gas_frac'], st['gas_text'], GREEN, st['gas'])
     y += size + int(20 * k)
-    if s['brake_p']:
-      p = s['brake_p'].at(t)
-      bar('BRAKE', x, y, bar_w, bar_h, p / self.brake_max, f"{p:.0f}", red, brake)
-    else:
-      bar('BRAKE', x, y, bar_w, bar_h, float(brake), 'ON' if brake else 'off', red, brake)
+    bar('BRAKE', x, y, bar_w, bar_h, st['brake_frac'], st['brake_text'], RED, st['brake'])
     y += size + int(28 * k)
 
-    op = 'ENGAGED' if engaged else 'off'
-    text(f"openpilot {op}", x, y, size, rl.Color(80, 170, 255, 255) if engaged else rl.GRAY)
-    text(f"cruise {'on' if cruise else 'off'}", x + int(460 * k), y, size, rl.WHITE if cruise else rl.GRAY)
+    text(f"openpilot {'ENGAGED' if st['engaged'] else 'off'}", x, y, size, BLUE if st['engaged'] else GRAY)
+    text(f"cruise {'on' if st['cruise'] else 'off'}", x + int(460 * k), y, size, WHITE if st['cruise'] else GRAY)
     y += size + int(12 * k)
-    text(f"t {t:7.2f} s", x, y, size, rl.LIGHTGRAY)
+    text(f"t {t:7.2f} s", x, y, size, LIGHTGRAY)
 
-    if self.reaction is not None:
-      self._render_reaction(rl, gui_app, text, k, pad, size, bg, t)
-
-  def _render_reaction(self, rl, gui_app, text, k, pad, size, bg, t):
-    r = self.reaction
-    assert r is not None
-    if t < r['seen']:
-      return
-    yellow, red, white = rl.Color(255, 210, 60, 255), rl.Color(230, 60, 50, 255), rl.WHITE
-    lines = [(f"SEEN +{min(t, r['brake'] or np.inf) - r['seen']:.2f} s", yellow)]
-    if r['gas_off'] is not None and t >= r['gas_off']:
-      lines.append((f"off gas  {r['gas_off'] - r['seen']:.2f} s", white))
-    if r['brake'] is not None and t >= r['brake']:
-      label = 'already braking' if r['braking_already'] else f"BRAKE  {r['brake'] - r['seen']:.2f} s"
-      lines.append((label, red))
-    if r['stop'] is not None and t >= r['stop']:
-      what = 'STOPPED' if r['standstill'] else 'slowest'
-      lines.append((f"{what}  {r['stop'] - r['brake']:.1f} s / {r['brake_dist']:.1f} m after brake", white))
-
-    x0, y0 = gui_app.width - int(1000 * k) - pad, gui_app.height - pad - len(lines) * (size + int(14 * k)) - 2 * pad
-    rl.draw_rectangle(x0, y0, int(1000 * k), gui_app.height - pad - y0, bg)
-    y = y0 + pad
-    for s, color in lines:
-      text(s, x0 + pad, y, size, color)
-      y += size + int(14 * k)
+    # reaction, bottom right
+    lines = self.reaction_lines(t)
+    if lines:
+      x0, y0 = gui_app.width - int(1000 * k) - pad, gui_app.height - pad - len(lines) * (size + int(14 * k)) - 2 * pad
+      rl.draw_rectangle(x0, y0, int(1000 * k), gui_app.height - pad - y0, bg)
+      y = y0 + pad
+      for s, c in lines:
+        text(s, x0 + pad, y, size, c)
+        y += size + int(14 * k)
 
 
 if __name__ == "__main__":
