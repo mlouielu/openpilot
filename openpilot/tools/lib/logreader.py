@@ -86,6 +86,27 @@ class CachedEventReader:
     return getattr(self._evt, name)
 
 
+# CanData fields by schema handle: frame.address looks the field up by name on every read, which
+# dominates a scan over the ~300k frames in a segment
+_CAN_ADDRESS, _CAN_DAT, _CAN_SRC = (capnp_log.CanData.schema.fields[k] for k in ('address', 'dat', 'src'))
+
+
+def can_frames(msg, addresses: Iterable[int] | None = None, bus: int | None = None) -> Iterator[tuple[int, bytes, int]]:
+  """(address, dat, src) of a can or sendcan message's frames, only those addresses and that bus if given"""
+  which = msg.which()
+  if which not in ('can', 'sendcan'):
+    raise ValueError(f"can_frames needs a can or sendcan message, not {which}")
+  wanted = None if addresses is None else frozenset(addresses)
+  for c in getattr(msg, which):
+    address = c._get_by_field(_CAN_ADDRESS)
+    if wanted is not None and address not in wanted:
+      continue
+    src = c._get_by_field(_CAN_SRC)
+    if bus is not None and src != bus:
+      continue
+    yield address, c._get_by_field(_CAN_DAT), src
+
+
 def _read_log(fn, dat=None) -> bytes:
   """the decompressed log, from a file or url, or from the bytes given"""
   ext = None

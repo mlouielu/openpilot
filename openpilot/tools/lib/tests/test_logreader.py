@@ -13,7 +13,7 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log as capnp_log
-from openpilot.tools.lib.logreader import _LogFileReader, LogsUnavailable, LogIterable, LogReader, parse_indirect, ReadMode
+from openpilot.tools.lib.logreader import _LogFileReader, can_frames, LogsUnavailable, LogIterable, LogReader, parse_indirect, ReadMode
 from openpilot.tools.lib.file_sources import InternalUnavailableException
 from openpilot.tools.lib.route import FileName, SegmentRange
 from openpilot.tools.lib.url_file import URLFileException
@@ -292,6 +292,30 @@ class TestLogReader(OpenpilotTestCase):
   def test_lazy_run_across_segments(self):
     lr = LogReader([self.qlog_path] * 4, lazy=True)
     assert len(lr.run_across_segments(4, mono_times)) == 4 * 10
+
+  def test_can_frames(self):
+    with tempfile.NamedTemporaryFile() as rlog:
+      frames = [(0x9D, b"\x40\x01\x7f", 0), (0x21C, b"\x09\x22\x07", 0), (0x9D, b"\x00\x01\xff", 2), (0x202, b"\x01", 0)]
+      can = capnp_log.Event.new_message()
+      can.init("can", len(frames))
+      for c, (address, dat, src) in zip(can.can, frames, strict=True):
+        c.address, c.dat, c.src = address, dat, src
+      sendcan = capnp_log.Event.new_message()
+      sendcan.init("sendcan", 1)
+      sendcan.sendcan[0].address, sendcan.sendcan[0].dat, sendcan.sendcan[0].src = 0x243, b"\x02", 128
+      car_params = capnp_log.Event.new_message()
+      car_params.init("carParams")
+      with open(rlog.name, "wb") as f:
+        f.write(can.to_bytes() + sendcan.to_bytes() + car_params.to_bytes())
+
+      for lazy in (False, True):
+        can_msg, sendcan_msg, car_params_msg = list(LogReader(rlog.name, lazy=lazy))
+        assert list(can_frames(can_msg)) == frames
+        assert list(can_frames(can_msg, addresses=[0x9D, 0x21C], bus=0)) == frames[:2]
+        assert list(can_frames(can_msg, bus=2)) == [frames[2]]
+        assert list(can_frames(sendcan_msg)) == [(0x243, b"\x02", 128)]
+        with self.assertRaises(ValueError):
+          list(can_frames(car_params_msg))
 
   def test_only_union_types(self):
     with tempfile.NamedTemporaryFile() as qlog:
