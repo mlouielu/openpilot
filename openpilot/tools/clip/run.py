@@ -215,7 +215,7 @@ def iter_segment_frames(camera_paths, start_time, end_time, fps=20, use_qcam=Fal
       if use_qcam:
         w, h = frame_size or get_frame_dimensions(path)
         with FileReader(path) as f:
-          result = subprocess.run(["ffmpeg", "-v", "quiet", "-i", "-", "-f", "rawvideo", "-pix_fmt", "nv12", "-"],
+          result = subprocess.run(["ffmpeg", "-v", "quiet", "-i", "pipe:0", "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"],
                                   input=f.read(), capture_output=True)
         if result.returncode != 0:
           raise RuntimeError(f"ffmpeg failed: {result.stderr.decode()}")
@@ -226,6 +226,13 @@ def iter_segment_frames(camera_paths, start_time, end_time, fps=20, use_qcam=Fal
 
     assert get_frame is not None
     yield global_idx, get_frame(local_idx)
+
+
+def video_size(path: str) -> tuple[int, int]:
+  """of a whole file: an mp4 keeps its stream info at the end, past what get_frame_dimensions reads"""
+  out = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path])
+  w, h = out.decode().strip().split(",")
+  return int(w), int(h)
 
 
 class FrameQueue:
@@ -431,7 +438,7 @@ def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless:
 
   if vertical:
     from openpilot.tools.clip.vertical import Story, make_vertical
-    w, h = get_frame_dimensions(os.environ["RECORD_OUTPUT"])
+    w, h = video_size(os.environ["RECORD_OUTPUT"])
     story = Story(w, h, driver_overlay, title, ui_state.is_metric)
     make_vertical(os.environ["RECORD_OUTPUT"], story, [start + i / FRAMERATE for i in range(len(message_chunks))], FRAMERATE)
     timer.lap("vertical")
