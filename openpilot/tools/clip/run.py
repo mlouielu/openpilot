@@ -303,7 +303,8 @@ def render_overlays(gui_app, font, big, metadata, title, start_time, frame_idx, 
   time_width = 0
   if show_time:
     t = start_time + frame_idx / FRAMERATE
-    time_text = f"{int(t) // 60:02d}:{int(t) % 60:02d}"
+    ms = round(t * 1000)
+    time_text = f"{ms // 60000:02d}:{ms % 60000 / 1000:06.3f}"
     time_width = int(measure_text_cached(font, time_text, time_size).x)
     draw_text_box(time_text, gui_app.width - time_width - 5, 0, time_size, gui_app, font)
 
