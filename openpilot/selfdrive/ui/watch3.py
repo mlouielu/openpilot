@@ -11,12 +11,13 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description="Show the road, wide road and cabin cameras together.")
   parser.add_argument("--audio", nargs="+", metavar="PATH", help="play audio.ts files from these route or segment directories in sync with replay")
   parser.add_argument("--audio-offset", type=float, default=0.0, help="shift the audio by this many seconds")
+  parser.add_argument("--audio-volume", type=float, default=1.0, help="audio gain, 1.0 plays as recorded; up/down arrows change it")
   args = parser.parse_args()
 
   player = None
   if args.audio:
     from openpilot.tools.replay.audio_player import AudioPlayer
-    player = AudioPlayer(args.audio, args.audio_offset)
+    player = AudioPlayer(args.audio, args.audio_offset, args.audio_volume)
     player.start()
 
   gui_app.init_window("watch3")
@@ -26,6 +27,10 @@ if __name__ == "__main__":
   for _ in gui_app.render():
     if player is not None:
       player.update()
+      key = rl.get_key_pressed()
+      if key in (rl.KEY_UP, rl.KEY_DOWN):
+        player.volume = min(max(player.volume * (1.25 if key == rl.KEY_UP else 0.8), 0.05), 20.0)
+        print(f"audio volume {player.volume:.2f}x")
     road.render(rl.Rectangle(gui_app.width // 4, 0, gui_app.width // 2, gui_app.height // 2))
     driver.render(rl.Rectangle(0, gui_app.height // 2, gui_app.width // 2, gui_app.height // 2))
     wide.render(rl.Rectangle(gui_app.width // 2, gui_app.height // 2, gui_app.width // 2, gui_app.height // 2))

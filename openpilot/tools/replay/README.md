@@ -115,7 +115,7 @@ Routes recorded with `RecordAudio` and `RecordAudioLocalOnly` keep their audio i
 cd openpilot/selfdrive/ui && ./watch3.py --audio /data/media/0/realdata/0000000b--9ff6d3db7d  # add --audio-offset 0.1 to nudge the sync
 ```
 
-`tools/replay/audio_player.py <dirs>` does the same without the video window. Decoding needs an ffmpeg with raw PCM output; the one in openpilot's venv doesn't have it, so a system ffmpeg is used.
+Turn it up or down with `--audio-volume 2` (a gain; 1 is as recorded) or the up/down arrow keys in the watch3 window. `tools/replay/audio_player.py <dirs>` (with `--volume`) does the same without the video window. Decoding needs an ffmpeg with raw PCM output; the one in openpilot's venv doesn't have it, so a system ffmpeg is used.
 
 ## Stream CAN messages to your device
 

@@ -68,7 +68,7 @@ def decode(path, rate):
 
 
 class AudioPlayer:
-  def __init__(self, paths, offset=0.0, service='carState'):
+  def __init__(self, paths, offset=0.0, volume=1.0, service='carState'):
     segments = []
     for f in find_audio(paths):
       info = probe(f)
@@ -83,6 +83,7 @@ class AudioPlayer:
     self.files = [s[2] for s in segments]
     self.rate = segments[0][1]
     self.offset = offset
+    self.volume = volume  # gain, 1.0 = as recorded
     self.service = service
 
     self.cache = {}  # segment index -> samples
@@ -153,7 +154,7 @@ class AudioPlayer:
         return
       times = self.cursor + np.arange(frames) * self.speed / self.rate
       self.cursor += frames * self.speed / self.rate
-      outdata[:, 0] = self._samples(times)
+      outdata[:, 0] = np.clip(self._samples(times) * self.volume, -1.0, 1.0)
 
   def update(self):
     """Follow replay; call this regularly (every frame or every ~20 ms)."""
@@ -193,9 +194,10 @@ def main():
   parser = argparse.ArgumentParser(description='Play audio.ts files in sync with a running replay.')
   parser.add_argument('paths', nargs='+', help='route or segment directories, or audio.ts files')
   parser.add_argument('--offset', type=float, default=0.0, help='shift the audio by this many seconds (positive = later in the recording)')
+  parser.add_argument('--volume', type=float, default=1.0, help='gain, 1.0 plays as recorded, 2.0 twice as loud')
   args = parser.parse_args()
 
-  player = AudioPlayer(args.paths, args.offset)
+  player = AudioPlayer(args.paths, args.offset, args.volume)
   player.start()
   try:
     while True:
