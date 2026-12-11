@@ -4,7 +4,7 @@ import raylib_nb as rl
 
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.selfdrive.ui.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.onroad.cameraview import CameraView, color_curve
 
 
 if __name__ == "__main__":
@@ -12,7 +12,11 @@ if __name__ == "__main__":
   parser.add_argument("--audio", nargs="+", metavar="PATH", help="play audio.ts files from these route or segment directories in sync with replay")
   parser.add_argument("--audio-offset", type=float, default=0.0, help="shift the audio by this many seconds")
   parser.add_argument("--audio-volume", type=float, default=1.0, help="audio gain, 1.0 plays as recorded; up/down arrows change it")
+  parser.add_argument("--gamma", type=float, default=1.28, help="display gamma; 1.28 brightens for the device's screen, 1.0 shows the video as encoded")
   args = parser.parse_args()
+
+  frame_color = (color_curve(lambda c: c ** (1 / args.gamma)), 1.0)
+  CameraView._frame_color = lambda self: frame_color
 
   player = None
   if args.audio:
