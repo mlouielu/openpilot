@@ -5,7 +5,9 @@ import shutil
 import tempfile
 import os
 import unittest
+import warnings
 import requests
+import zstandard as zstd
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized
@@ -24,6 +26,10 @@ QLOG_FILE = "https://commadataci.blob.core.windows.net/openpilotci/0375fdf7b1ce5
 
 def noop(segment: LogIterable):
   return segment
+
+
+def mono_times(segment: LogIterable):
+  return [m.logMonoTime for m in segment]
 
 
 @contextlib.contextmanager
@@ -253,6 +259,40 @@ class TestLogReader(OpenpilotTestCase):
     msgs = list(LogReader(self.qlog_path, sort_by_time=True))
     assert msgs == sorted(msgs, key=lambda m: m.logMonoTime)
 
+  def test_lazy(self):
+    for path in (self.qlog_path, self.rlog_path):
+      eager = [m.as_builder().to_bytes() for m in LogReader(path)]
+      lr = LogReader(path, lazy=True)
+      assert [m.as_builder().to_bytes() for m in lr] == eager
+      assert len(list(lr)) == len(eager)  # every pass reads the file again
+    lr = LogReader(self.qlog_path, lazy=True)
+    assert lr.first("carParams").carFingerprint == "SUBARU OUTBACK 6TH GEN"
+
+  def test_lazy_compressed(self):
+    with tempfile.TemporaryDirectory() as d:
+      path = os.path.join(d, "rlog.zst")
+      with open(self.rlog_path, "rb") as f, open(path, "wb") as out:
+        out.write(zstd.compress(f.read()))
+      assert len(list(LogReader(path, lazy=True))) == len(list(LogReader(path))) == 100
+
+  def test_lazy_corrupted_tail(self):
+    with tempfile.NamedTemporaryFile() as rlog:
+      with open(self.rlog_path, "rb") as f:
+        dat = f.read()
+      with open(rlog.name, "wb") as f:
+        f.write(dat + dat[:20])
+      with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        assert len(list(LogReader(rlog.name, lazy=True))) == len(list(LogReader(rlog.name)))
+
+  def test_lazy_no_sort_by_time(self):
+    with self.assertRaises(ValueError):
+      LogReader(self.qlog_path, lazy=True, sort_by_time=True)
+
+  def test_lazy_run_across_segments(self):
+    lr = LogReader([self.qlog_path] * 4, lazy=True)
+    assert len(lr.run_across_segments(4, mono_times)) == 4 * 10
+
   def test_only_union_types(self):
     with tempfile.NamedTemporaryFile() as qlog:
       # write valid Event messages
@@ -278,6 +318,7 @@ class TestLogReader(OpenpilotTestCase):
         [m.which() for m in msgs]
 
       # should not be added when only_union_types=True
-      msgs = list(LogReader(qlog.name, only_union_types=True))
-      assert len(msgs) == num_msgs
-      [m.which() for m in msgs]
+      for lazy in (False, True):
+        msgs = list(LogReader(qlog.name, only_union_types=True, lazy=lazy))
+        assert len(msgs) == num_msgs
+        [m.which() for m in msgs]
