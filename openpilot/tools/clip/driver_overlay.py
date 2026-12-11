@@ -116,6 +116,7 @@ def reaction(series, seen):
   """the driver's response to something seen at `seen`: lifting off the gas, braking, and stopping"""
   v, gas, brake = series['v'], series['gas'], series['brake']
   r = {'seen': seen, 'speed': v.at(seen), 'gas_off': None, 'brake': None, 'braking_already': bool(brake.at(seen)),
+       'gas_at_seen': bool(gas.at(seen)), 'cruise_at_seen': bool(series['cruise'].at(seen)),
        'stop': None, 'standstill': False, 'peak_decel': None, 'brake_dist': None, 'total_dist': None}
 
   if gas.at(seen):
@@ -246,7 +247,9 @@ class DriverOverlay:
     phases = [(0.0, react, YELLOW)]
     if brake is not None and stop is not None:
       phases.append((react, stop - seen, RED))
-    splits = [(0.0, 'seen', YELLOW)]
+    # nothing to lift off when the foot wasn't on the gas: say why instead of leaving out the split
+    why = '' if r['gas_at_seen'] or r['braking_already'] else (' · cruise' if r['cruise_at_seen'] else ' · coasting')
+    splits = [(0.0, f'seen 0.00{why}', YELLOW)]
     if r['gas_off'] is not None and t >= r['gas_off']:
       splits.append((r['gas_off'] - seen, f"off gas {r['gas_off'] - seen:.2f}", WHITE))
     if brake is not None and t >= brake:

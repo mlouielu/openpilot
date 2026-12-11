@@ -38,6 +38,7 @@ class Story:
     self.label_font = font("Inter-SemiBold.ttf", 44 if cabin else 58)
     self.small_font = font("Inter-Medium.ttf", 40 if cabin else 50)
     self.stopwatch_fonts = (font("JetBrainsMono-Medium.ttf", 64 if cabin else 80), font("Inter-SemiBold.ttf", 32 if cabin else 38))
+    self.split_fonts = [font("Inter-SemiBold.ttf", s) for s in ((32, 29, 26, 23) if cabin else (38, 34, 30, 26))]
     self.indicator_font = font("Inter-SemiBold.ttf", 40)
 
   def frame(self, t) -> bytes:
@@ -95,10 +96,12 @@ class Story:
     d.rounded_rectangle((MARGIN, y, W - MARGIN, y + box_h), radius=24, fill=BOX)
     x, w = 2 * MARGIN, W - 4 * MARGIN
     ty = y + pad
+    # the number, its unit and the summary share one baseline
+    base = ty + big.getmetrics()[0]
     number = f"{tl['elapsed']:.2f}"
-    d.text((x, ty), number, font=big, fill=tl['color'], anchor="lt")
-    d.text((x + d.textlength(number, font=big) + 10, ty + big.size), "s", font=small, fill=GRAY, anchor="ls")
-    d.text((x + w, ty + big.size), tl['summary'], font=small, fill=LIGHTGRAY, anchor="rs")
+    d.text((x, base), number, font=big, fill=tl['color'], anchor="ls")
+    d.text((x + d.textlength(number, font=big) + 10, base), "s", font=small, fill=GRAY, anchor="ls")
+    d.text((x + w, base), tl['summary'], font=small, fill=LIGHTGRAY, anchor="rs")
     ty += big.size + 18
     d.rectangle((x, ty, x + w, ty + bar_h), fill=(55, 55, 60))
     for p0, p1, c in tl['phases']:
@@ -106,11 +109,16 @@ class Story:
       if x_b > x_a:
         d.rectangle((x_a, ty, x_b, ty + bar_h), fill=c)
     ty += bar_h + 14
+    # one size for every split, the largest where the final row fits, so it doesn't change as splits appear
+    final = overlay.timeline(float('inf'))
+    assert final is not None
+    sf = next((f for f in self.split_fonts if sum(d.textlength(s, font=f) for _, s, _ in final['splits']) + 18 * (len(final['splits']) - 1) <= w),
+              self.split_fonts[-1])
     centers = [x + w * at / tl['total'] for at, _, _ in tl['splits']]
-    widths = [d.textlength(s, font=small) for _, s, _ in tl['splits']]
+    widths = [d.textlength(s, font=sf) for _, s, _ in tl['splits']]
     for (_, s, c), cx, lx in zip(tl['splits'], centers, place_labels(centers, widths, x, x + w, 18), strict=True):
       d.rectangle((cx - 2, ty - 12, cx + 2, ty - 4), fill=c)
-      d.text((lx, ty), s, font=small, fill=c, anchor="lt")
+      d.text((lx, ty + small.getmetrics()[0]), s, font=sf, fill=c, anchor="ls")
     return y + box_h
 
   def _bar(self, d, x, y, w, h, frac, color, active):
