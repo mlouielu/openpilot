@@ -107,6 +107,16 @@ cd openpilot/selfdrive/ui && ./watch3.py
 
 ![](https://i.imgur.com/IeaOdAb.png)
 
+### Audio
+
+Routes recorded with `RecordAudio` and `RecordAudioLocalOnly` keep their audio in an `audio.ts` next to each segment's logs; it's never uploaded, so copy it off the device yourself. Pass the route's local directory to watch3 to play it in sync with replay, following seeks, pauses and playback speed:
+
+```bash
+cd openpilot/selfdrive/ui && ./watch3.py --audio /data/media/0/realdata/0000000b--9ff6d3db7d   # add --audio-offset 0.1 to nudge the sync
+```
+
+`tools/replay/audio_player.py <dirs>` does the same without the video window. Decoding needs an ffmpeg with raw PCM output; the one in openpilot's venv doesn't have it, so a system ffmpeg is used.
+
 ## Stream CAN messages to your device
 
 On a DUT connected to a UP, `can_replay.py` has the UP replay a route's CAN messages as they were recorded, until the `up run` or `up ssh` that started it ends.

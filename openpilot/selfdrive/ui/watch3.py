@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import raylib_nb as rl
 
 from openpilot.cereal.visionipc import VisionStreamType
@@ -7,11 +8,24 @@ from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 
 
 if __name__ == "__main__":
+  parser = argparse.ArgumentParser(description="Show the road, wide road and cabin cameras together.")
+  parser.add_argument("--audio", nargs="+", metavar="PATH", help="play audio.ts files from these route or segment directories in sync with replay")
+  parser.add_argument("--audio-offset", type=float, default=0.0, help="shift the audio by this many seconds")
+  args = parser.parse_args()
+
+  player = None
+  if args.audio:
+    from openpilot.tools.replay.audio_player import AudioPlayer
+    player = AudioPlayer(args.audio, args.audio_offset)
+    player.start()
+
   gui_app.init_window("watch3")
   road = CameraView("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD)
   driver = CameraView("camerad", VisionStreamType.VISION_STREAM_CABIN)
   wide = CameraView("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD)
   for _ in gui_app.render():
+    if player is not None:
+      player.update()
     road.render(rl.Rectangle(gui_app.width // 4, 0, gui_app.width // 2, gui_app.height // 2))
     driver.render(rl.Rectangle(0, gui_app.height // 2, gui_app.width // 2, gui_app.height // 2))
     wide.render(rl.Rectangle(gui_app.width // 2, gui_app.height // 2, gui_app.width // 2, gui_app.height // 2))
