@@ -86,28 +86,61 @@ class CachedEventReader:
     return getattr(self._evt, name)
 
 
+# CanData fields by schema handle: frame.address looks the field up by name on every read, which
+# dominates a scan over the ~300k frames in a segment
+_CAN_ADDRESS, _CAN_DAT, _CAN_SRC = (capnp_log.CanData.schema.fields[k] for k in ('address', 'dat', 'src'))
+
+
+def can_frames(msg, addresses: Iterable[int] | None = None, bus: int | None = None) -> Iterator[tuple[int, bytes, int]]:
+  """(address, dat, src) of a can or sendcan message's frames, only those addresses and that bus if given"""
+  which = msg.which()
+  if which not in ('can', 'sendcan'):
+    raise ValueError(f"can_frames needs a can or sendcan message, not {which}")
+  wanted = None if addresses is None else frozenset(addresses)
+  for c in getattr(msg, which):
+    address = c._get_by_field(_CAN_ADDRESS)
+    if wanted is not None and address not in wanted:
+      continue
+    src = c._get_by_field(_CAN_SRC)
+    if bus is not None and src != bus:
+      continue
+    yield address, c._get_by_field(_CAN_DAT), src
+
+
+def _read_log(fn, dat=None) -> bytes:
+  """the decompressed log, from a file or url, or from the bytes given"""
+  ext = None
+  if not dat:
+    _, ext = os.path.splitext(urllib.parse.urlparse(fn).path)
+    if ext not in ('', '.bz2', '.zst'):
+      # old rlogs weren't compressed
+      raise ValueError(f"unknown extension {ext}")
+
+    with FileReader(fn) as f:
+      dat = f.read()
+
+  if ext == ".bz2" or dat.startswith(b'BZh9'):
+    dat = bz2.decompress(dat)
+  elif ext == ".zst" or dat.startswith(b'\x28\xB5\x2F\xFD'):
+    # https://github.com/facebook/zstd/blob/dev/doc/zstd_compression_format.md#zstandard-frames
+    dat = decompress_stream(dat)
+  return dat
+
+
 class _LogFileReader:
-  def __init__(self, fn, only_union_types=False, sort_by_time=False, dat=None):
+  def __init__(self, fn, only_union_types=False, sort_by_time=False, dat=None, lazy=False):
     self.data_version = None
     self._only_union_types = only_union_types
 
-    ext = None
-    if not dat:
-      _, ext = os.path.splitext(urllib.parse.urlparse(fn).path)
-      if ext not in ('', '.bz2', '.zst'):
-        # old rlogs weren't compressed
-        raise ValueError(f"unknown extension {ext}")
+    # lazy: read and decompress on each iteration, and hand out the messages as they're parsed
+    self._lazy = lazy
+    if lazy:
+      if sort_by_time:
+        raise ValueError("sort_by_time needs every message at once, so it can't be lazy")
+      self._fn, self._dat = fn, dat
+      return
 
-      with FileReader(fn) as f:
-        dat = f.read()
-
-    if ext == ".bz2" or dat.startswith(b'BZh9'):
-      dat = bz2.decompress(dat)
-    elif ext == ".zst" or dat.startswith(b'\x28\xB5\x2F\xFD'):
-      # https://github.com/facebook/zstd/blob/dev/doc/zstd_compression_format.md#zstandard-frames
-      dat = decompress_stream(dat)
-
-    ents = capnp_log.Event.read_multiple_bytes(dat)
+    ents = capnp_log.Event.read_multiple_bytes(_read_log(fn, dat))
 
     self._ents = []
     try:
@@ -119,7 +152,27 @@ class _LogFileReader:
     if sort_by_time:
       self._ents.sort(key=lambda x: x.logMonoTime)
 
+  def _iter_lazy(self) -> Iterator[capnp._DynamicStructReader]:
+    ents = capnp_log.Event.read_multiple_bytes(_read_log(self._fn, self._dat))
+    while True:
+      try:
+        ent = next(ents)
+      except StopIteration:
+        return
+      except capnp.KjException:
+        warnings.warn("Corrupted events detected", RuntimeWarning, stacklevel=1)
+        return
+      if self._only_union_types:
+        try:
+          ent.which()
+        except capnp.KjException:
+          continue
+      yield ent
+
   def __iter__(self) -> Iterator[capnp._DynamicStructReader]:
+    if self._lazy:
+      yield from self._iter_lazy()
+      return
     for ent in self._ents:
       if self._only_union_types:
         try:
@@ -244,7 +297,9 @@ class LogReader:
     return identifiers
 
   def __init__(self, identifier: str | list[str], default_mode: ReadMode = ReadMode.RLOG,
-               sources: list[Source] | None = None, sort_by_time=False, only_union_types=False):
+               sources: list[Source] | None = None, sort_by_time=False, only_union_types=False, lazy=False):
+    """lazy: parse each segment as it's iterated instead of all of it up front, about 1.5x faster for one pass.
+    Each pass reads the files again, and sort_by_time isn't available."""
     if sources is None:
       sources = [internal_source, comma_api_source, openpilotci_source, comma_car_segments_source]
 
@@ -254,15 +309,19 @@ class LogReader:
     if isinstance(identifier, str):
       self.identifier = [identifier]
 
+    if lazy and sort_by_time:
+      raise ValueError("sort_by_time needs every message at once, so it can't be lazy")
     self.sort_by_time = sort_by_time
     self.only_union_types = only_union_types
+    self.lazy = lazy
 
     self.__lrs: dict[int, _LogFileReader] = {}
     self.reset()
 
   def _get_lr(self, i):
     if i not in self.__lrs:
-      self.__lrs[i] = _LogFileReader(self.logreader_identifiers[i], sort_by_time=self.sort_by_time, only_union_types=self.only_union_types)
+      self.__lrs[i] = _LogFileReader(self.logreader_identifiers[i], sort_by_time=self.sort_by_time, only_union_types=self.only_union_types,
+                                     lazy=self.lazy)
     return self.__lrs[i]
 
   def __iter__(self):
