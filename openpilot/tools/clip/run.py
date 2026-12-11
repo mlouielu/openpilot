@@ -13,9 +13,10 @@ import tqdm
 from argparse import ArgumentParser
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from openpilot.tools.lib.route import Route
+from openpilot.tools.lib.route import FileName, Route
 from openpilot.tools.lib.logreader import LogReader
 from openpilot.tools.lib.filereader import FileReader
 from openpilot.tools.lib.framereader import FrameReader, ffprobe
@@ -47,7 +48,10 @@ def parse_args():
   parser.add_argument("--windowed", action="store_true", help="Show window")
   parser.add_argument("--no-metadata", action="store_true", help="Disable metadata overlay")
   parser.add_argument("--no-time-overlay", action="store_true", help="Disable time overlay")
+  parser.add_argument("--driver", action="store_true", help="Show speed, gas, brake and engagement")
+  parser.add_argument("--seen", type=float, help="Route time (s) something was first visible; shows the reaction time to brake (implies --driver)")
   args = parser.parse_args()
+  args.driver = args.driver or args.seen is not None
 
   if args.demo:
     args.route, args.start, args.end = args.route or DEMO_ROUTE, args.start or DEMO_START, args.end or DEMO_END
@@ -62,7 +66,43 @@ def parse_args():
     parser.error("--start and --end are required")
   if args.end <= args.start:
     parser.error(f"end ({args.end}) must be greater than start ({args.start})")
+  if args.seen is not None and not args.start <= args.seen < args.end:
+    parser.error(f"--seen ({args.seen}) must be inside the clip ({args.start}-{args.end})")
   return args
+
+
+class LocalRoute:
+  """a route in the device's layout, <data_dir>/<route>--<n>/, which needs no dongle id"""
+  def __init__(self, name, data_dir):
+    segments = {}
+    for d in Path(data_dir).glob(f"{name}--*"):
+      if d.is_dir() and d.name[len(name) + 2:].isdigit():
+        segments[int(d.name[len(name) + 2:])] = d
+    if not segments:
+      raise FileNotFoundError(f"no {name}--<n> segment folders in {data_dir}")
+    self._paths = [segments.get(i) for i in range(max(segments) + 1)]
+    self.name = SimpleNamespace(canonical_name=name)
+
+  def _files(self, names):
+    return [next((str(d / n) for n in names if d is not None and (d / n).is_file()), None) for d in self._paths]
+
+  def log_paths(self):
+    return self._files(FileName.RLOG + ('rlog',))
+
+  def camera_paths(self):
+    return self._files(FileName.FCAMERA)
+
+  def ecamera_paths(self):
+    return self._files(FileName.ECAMERA)
+
+  def qcamera_paths(self):
+    return self._files(FileName.QCAMERA)
+
+
+def load_route(name, data_dir):
+  if data_dir and "|" not in name and "/" not in name:
+    return LocalRoute(name, data_dir)
+  return Route(name, data_dir=data_dir)
 
 
 def setup_env(output_path: str, big: bool = False, speed: int = 1, target_mb: float = 0, duration: int = 0, headless: bool = True):
@@ -282,8 +322,9 @@ def render_overlays(gui_app, font, big, metadata, title, start_time, frame_idx, 
     draw_text_box(title, 0, 60, title_size, gui_app, font, center=True)
 
 
-def clip(route: Route, output: str, start: int, end: int, headless: bool = True, big: bool = False,
-         title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False):
+def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless: bool = True, big: bool = False,
+         title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False,
+         driver: bool = False, seen: float | None = None):
   timer, duration = Timer(), end - start
 
   import raylib_nb as rl
@@ -305,6 +346,12 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
   if not message_chunks:
     logger.error("No messages to render")
     sys.exit(1)
+
+  driver_overlay = None
+  if driver:
+    from openpilot.tools.clip.driver_overlay import DriverOverlay, describe, load_driver_data
+    driver_overlay = DriverOverlay(load_driver_data(route.log_paths()[seg_start:seg_end], seg_start), seen)
+    timer.lap("driver")
 
   if headless:
     rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
@@ -347,6 +394,8 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
         if should_render:
           road_view.render()
           render_overlays(gui_app, font, big, metadata, title, start, frame_idx, show_metadata, show_time)
+          if driver_overlay:
+            driver_overlay.render(gui_app, font, start + frame_idx / FRAMERATE, ui_state.is_metric)
         frame_idx += 1
         pbar.update(1)
     timer.lap("render")
@@ -357,6 +406,9 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
     gui_app.close()
     timer.lap("ffmpeg")
 
+  if driver_overlay and driver_overlay.reaction is not None:
+    for line in describe(driver_overlay.reaction, ui_state.is_metric):
+      logger.info(line)
   logger.info(f"Clip saved to: {Path(output).resolve()}")
   logger.info(f"Generated {timer.fmt(duration)}")
 
@@ -367,8 +419,8 @@ def main():
 
   headless = not args.windowed
   setup_env(args.output, big=args.big, speed=args.speed, target_mb=args.file_size, duration=args.end - args.start, headless=headless)
-  clip(Route(args.route, data_dir=args.data_dir), args.output, args.start, args.end, headless,
-       args.big, args.title, not args.no_metadata, not args.no_time_overlay, args.qcam)
+  clip(load_route(args.route, args.data_dir), args.output, args.start, args.end, headless,
+       args.big, args.title, not args.no_metadata, not args.no_time_overlay, args.qcam, args.driver, args.seen)
 
 
 if __name__ == "__main__":
