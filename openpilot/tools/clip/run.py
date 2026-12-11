@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import sys
 import time
@@ -10,7 +11,7 @@ import multiprocessing
 import itertools
 import numpy as np
 import tqdm
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,11 +33,22 @@ DEMO_ROUTE, DEMO_START, DEMO_END = '5beb9b58bd12b691/0000010a--a51155e496', 90, 
 logger = logging.getLogger('clip')
 
 
+def route_time(s: str) -> float:
+  """seconds, or [hh:]mm:ss[.fff] as the time overlay shows it"""
+  try:
+    t = 0.0
+    for part in s.split(":"):
+      t = t * 60 + float(part)
+    return t
+  except ValueError:
+    raise ArgumentTypeError(f"invalid time {s!r}, use seconds or mm:ss.fff") from None
+
+
 def parse_args():
   parser = ArgumentParser(description="Direct clip renderer")
   parser.add_argument("route", nargs="?", help="Route ID (dongle/route or dongle/route/start/end)")
-  parser.add_argument("-s", "--start", type=int, help="Start time in seconds")
-  parser.add_argument("-e", "--end", type=int, help="End time in seconds")
+  parser.add_argument("-s", "--start", type=lambda s: int(route_time(s)), help="Start time, seconds or mm:ss")
+  parser.add_argument("-e", "--end", type=lambda s: math.ceil(route_time(s)), help="End time, seconds or mm:ss")
   parser.add_argument("-o", "--output", default="output.mp4", help="Output file path")
   parser.add_argument("-d", "--data-dir", help="Local directory with route data")
   parser.add_argument("-t", "--title", help="Title overlay text")
@@ -49,7 +61,7 @@ def parse_args():
   parser.add_argument("--no-metadata", action="store_true", help="Disable metadata overlay")
   parser.add_argument("--no-time-overlay", action="store_true", help="Disable time overlay")
   parser.add_argument("--driver", action="store_true", help="Show speed, gas, brake and engagement")
-  parser.add_argument("--seen", type=float, help="Route time (s) something was first visible; shows the reaction time to brake (implies --driver)")
+  parser.add_argument("--seen", type=route_time, help="When something was first seen, seconds or mm:ss.fff; shows the reaction time (implies --driver)")
   parser.add_argument("--no-audio", action="store_true", help="Leave out the audio from local audio.ts files")
   parser.add_argument("--audio-offset", type=float, default=0.0, help="Shift the audio by this many seconds")
   args = parser.parse_args()
