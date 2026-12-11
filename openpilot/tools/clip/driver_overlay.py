@@ -21,6 +21,8 @@ DARK = (60, 60, 66)  # an indicator that's off
 MAZDA_GAS = (0x202, 39, 10, 0.1)  # ENGINE_DATA.PEDAL_GAS, %
 MAZDA_BRAKE = (0x78, 25, 10, 1.0)  # BRAKE.BRAKE_PRESSURE, raw
 MAZDA_BRAKE_RELEASED = 152
+MAZDA_BLINK = 0x9a  # BLINK_INFO: the lamps flashing, LEFT_BLINK bit 18 and RIGHT_BLINK bit 19 (carState holds them on between flashes)
+BLINK_PERIOD, BLINK_ON = 0.7, 0.35  # s, a typical turn signal when only a steady on is known
 
 
 def motorola(dat: bytes, start: int, size: int) -> int:
@@ -54,7 +56,8 @@ def segment_start(msgs):
 
 
 def load_driver_data(log_paths, first_segment):
-  data = {k: ([], []) for k in ('v', 'a', 'gas', 'brake', 'cruise', 'engaged', 'gas_pct', 'brake_p', 'steer', 'left', 'right', 'brake_light')}
+  keys = ('v', 'a', 'gas', 'brake', 'cruise', 'engaged', 'gas_pct', 'brake_p', 'steer', 'left', 'right', 'brake_light', 'left_lamp', 'right_lamp')
+  data = {k: ([], []) for k in keys}
   brand = None
 
   def add(key, t, value):
@@ -93,6 +96,9 @@ def load_driver_data(log_paths, first_segment):
           for key, (addr, start, size, scale) in (('gas_pct', MAZDA_GAS), ('brake_p', MAZDA_BRAKE)):
             if c.address == addr:
               add(key, t, motorola(bytes(c.dat), start, size) * scale)
+          if c.address == MAZDA_BLINK and len(c.dat) > 2:
+            add('left_lamp', t, (c.dat[2] >> 2) & 1)
+            add('right_lamp', t, (c.dat[2] >> 3) & 1)
 
   series = {k: Series(*v) for k, v in data.items()}
   if not series['brake_light']:  # drives recorded before brakeLights: the pedal
@@ -211,6 +217,19 @@ class DriverOverlay:
     brake_p = series['brake_p']
     self.brake_max = max(float(brake_p.values.max()), 1.0) if brake_p else 1.0
 
+  def _lamp(self, side, t):
+    """whether a turn signal lamp is lit: the car's own flashing if logged, else flashing from when the signal came on"""
+    lamp = self.s[f'{side}_lamp']
+    if lamp:
+      return bool(lamp.at(t))
+    sig = self.s[side]
+    if not sig.at(t):
+      return False
+    i = np.searchsorted(sig.t, t, side='right') - 1
+    off = np.flatnonzero(sig.values[:i + 1] < 0.5)
+    on_since = sig.t[off[-1] + 1] if len(off) else sig.t[0]
+    return (t - on_since) % BLINK_PERIOD < BLINK_ON
+
   def state(self, t, metric):
     """what the panel shows at route time t"""
     s = self.s
@@ -219,7 +238,7 @@ class DriverOverlay:
       'speed': s['v'].at(t) * (MS_TO_KPH if metric else MS_TO_MPH), 'unit': 'km/h' if metric else 'mph', 'a': s['a'].at(t),
       'gas': gas, 'brake': brake,
       'engaged': bool(s['engaged'].at(t)) if s['engaged'] else False, 'cruise': bool(s['cruise'].at(t)),
-      'steer': s['steer'].at(t), 'left': bool(s['left'].at(t)), 'right': bool(s['right'].at(t)), 'brake_light': bool(s['brake_light'].at(t)),
+      'steer': s['steer'].at(t), 'left': self._lamp('left', t), 'right': self._lamp('right', t), 'brake_light': bool(s['brake_light'].at(t)),
     }
     if s['gas_pct']:
       pct = s['gas_pct'].at(t)
