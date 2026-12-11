@@ -1,4 +1,5 @@
-"""A 1080x1920 story layout: clock on top, the rendered clip in the middle, the driver panel below, sized for a phone."""
+"""A 1080x1920 story layout: clock on top, the rendered clip (and optionally the cabin camera) below it, then the driver panel,
+sized for a phone."""
 import os
 import subprocess
 from importlib.resources import files
@@ -12,8 +13,8 @@ from openpilot.tools.replay.audio_player import pcm_ffmpeg
 W, H = 1080, 1920
 MARGIN = 48
 SAFE_TOP = 220  # stories draw the progress bar and profile name above this, and the reply box over the bottom ~220 px
-HEADER = 420
-BG = (12, 12, 14)
+BG, BOX = (12, 12, 14), (30, 30, 34)
+CABIN_H = 400  # a 2.7:1 band of the cabin camera, around the driver
 FONT_DIR = files("openpilot.selfdrive").joinpath("assets", "fonts")
 
 
@@ -22,34 +23,81 @@ def font(name, size):
 
 
 class Story:
-  def __init__(self, video_w, video_h, overlay=None, title=None, metric=False):
+  def __init__(self, video_w, video_h, overlay=None, title=None, metric=False, cabin=False):
     self.video_h = int(round(W * video_h / video_w / 2)) * 2
-    self.overlay, self.title, self.metric = overlay, title, metric
-    self.clock_font = font("JetBrainsMono-Medium.ttf", 110)
-    self.title_font = font("Inter-SemiBold.ttf", 52)
-    self.speed_font = font("Inter-Bold.ttf", 190)
-    self.label_font = font("Inter-SemiBold.ttf", 58)
-    self.small_font = font("Inter-Medium.ttf", 50)
-    self.reaction_fonts = [font("Inter-Bold.ttf", s) for s in (56, 50, 44, 38)]
+    self.overlay, self.title, self.metric, self.cabin = overlay, title, metric, cabin
+    # with the cabin camera there's less room: a smaller header and a compact panel
+    self.header = 380 if cabin else 420
+    self.video_y = self.header
+    self.cabin_y = self.video_y + self.video_h if cabin else None
+    self.panel_y = self.video_y + self.video_h + (CABIN_H if cabin else 0) + 20
 
-  @property
-  def video_y(self):
-    return HEADER
+    self.clock_font = font("JetBrainsMono-Medium.ttf", 90 if cabin else 110)
+    self.title_font = font("Inter-SemiBold.ttf", 46 if cabin else 52)
+    self.speed_font = font("Inter-Bold.ttf", 110 if cabin else 190)
+    self.label_font = font("Inter-SemiBold.ttf", 44 if cabin else 58)
+    self.small_font = font("Inter-Medium.ttf", 40 if cabin else 50)
+    self.reaction_fonts = [font("Inter-Bold.ttf", s) for s in ((44, 40, 36, 32) if cabin else (56, 50, 44, 38))]
 
   def frame(self, t) -> bytes:
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
 
-    y = SAFE_TOP
     if self.title:
-      d.text((W // 2, y), self.title, font=self.title_font, fill=WHITE, anchor="mt")
-      y += 70
+      d.text((W // 2, SAFE_TOP), self.title, font=self.title_font, fill=WHITE, anchor="mt")
     ms = round(t * 1000)
-    d.text((W // 2, HEADER - 24), f"{ms // 60000:02d}:{ms % 60000 / 1000:06.3f}", font=self.clock_font, fill=WHITE, anchor="mb")
+    d.text((W // 2, self.header - 20), f"{ms // 60000:02d}:{ms % 60000 / 1000:06.3f}", font=self.clock_font, fill=WHITE, anchor="mb")
 
     if self.overlay is not None:
-      self._panel(d, self.overlay, t, HEADER + self.video_h + 30)
+      if self.cabin:
+        self._compact_panel(d, self.overlay, t, self.panel_y)
+      else:
+        self._panel(d, self.overlay, t, self.panel_y)
     return img.tobytes()
+
+  def _reaction_font(self, d, overlay: DriverOverlay):
+    # the largest size that fits every line, so it doesn't jump as lines appear
+    final = overlay.reaction_lines(np.inf)
+    return next((f for f in self.reaction_fonts if all(d.textlength(s, font=f) <= W - 4 * MARGIN for _, s, _ in final)), self.reaction_fonts[-1])
+
+  def _reaction(self, d, overlay: DriverOverlay, t, y, reserve=False):
+    """the reaction box; with reserve its space is kept even before anything is seen, so the rows below don't move"""
+    f = self._reaction_font(d, overlay)
+    step = int(f.size * 1.3)
+    lines = overlay.reaction_lines(t)
+    rows = max(len(overlay.reaction_lines(np.inf)), 1) if reserve else len(lines)
+    if not rows:
+      return y
+    if lines:
+      d.rounded_rectangle((MARGIN, y, W - MARGIN, y + len(lines) * step + MARGIN), radius=24, fill=BOX)
+    ty = y + MARGIN // 2
+    for _, s, color in lines:
+      d.text((2 * MARGIN, ty), s, font=f, fill=color, anchor="lt")
+      ty += step
+    return y + rows * step + MARGIN
+
+  def _reaction_grid(self, d, overlay: DriverOverlay, t, y):
+    """SEEN | off gas over BRAKE | STOPPED, its space kept from the start so the rows below don't move"""
+    cells = {'seen': (0, 0), 'gas_off': (0, 1), 'brake': (1, 0), 'stop': (1, 1)}
+    final = overlay.reaction_lines(np.inf, short=True)
+    if not final:
+      return y
+    cell_w = (W - 2 * MARGIN) // 2 - MARGIN
+    f = next((f for f in self.reaction_fonts if all(d.textlength(s, font=f) <= cell_w for _, s, _ in final)), self.reaction_fonts[-1])
+    step = int(f.size * 1.35)
+    rows = 2 if any(cells[k][0] for k, _, _ in final) else 1
+    lines = overlay.reaction_lines(t, short=True)
+    if lines:
+      d.rounded_rectangle((MARGIN, y, W - MARGIN, y + rows * step + MARGIN), radius=24, fill=BOX)
+    for key, s, color in lines:
+      row, col = cells[key]
+      d.text((2 * MARGIN + col * (cell_w + MARGIN), y + MARGIN // 2 + row * step), s, font=f, fill=color, anchor="lt")
+    return y + rows * step + MARGIN
+
+  def _bar(self, d, x, y, w, h, frac, color, active):
+    d.rectangle((x, y, x + w, y + h), fill=(45, 45, 50))
+    if (fill_w := int(w * min(max(frac, 0.0), 1.0))) > 0:
+      d.rectangle((x, y, x + fill_w, y + h), fill=color if active else tuple(c // 2 for c in color))
 
   def _panel(self, d, overlay: DriverOverlay, t, y):
     st = overlay.state(t, self.metric)
@@ -66,11 +114,7 @@ class Story:
     for label, frac, value, color, active in (('GAS', st['gas_frac'], st['gas_text'], GREEN, st['gas']),
                                               ('BRAKE', st['brake_frac'], st['brake_text'], RED, st['brake'])):
       d.text((x, y), label, font=self.label_font, fill=color if active else GRAY, anchor="lt")
-      bx, bw, bh = x + 210, W - 2 * MARGIN - 210 - 160, 50
-      d.rectangle((bx, y + 6, bx + bw, y + 6 + bh), fill=(45, 45, 50))
-      fill = color if active else tuple(c // 2 for c in color)
-      if (fill_w := int(bw * min(max(frac, 0.0), 1.0))) > 0:
-        d.rectangle((bx, y + 6, bx + fill_w, y + 6 + bh), fill=fill)
+      self._bar(d, x + 210, y + 6, W - 2 * MARGIN - 210 - 160, 50, frac, color, active)
       d.text((W - MARGIN, y), value, font=self.label_font, fill=WHITE if active else GRAY, anchor="rt")
       y += 82
 
@@ -79,25 +123,49 @@ class Story:
     d.text((W - MARGIN, y), f"cruise {'on' if st['cruise'] else 'off'}", font=self.small_font, fill=WHITE if st['cruise'] else GRAY, anchor="rt")
     y += 78
 
-    lines = overlay.reaction_lines(t)
-    if lines:
-      # the largest size that fits every line, so it doesn't jump as lines appear
-      f = next((f for f in self.reaction_fonts if all(d.textlength(s, font=f) <= W - 4 * MARGIN for s, _ in overlay.reaction_lines(np.inf))),
-               self.reaction_fonts[-1])
-      step = int(f.size * 1.3)
-      d.rounded_rectangle((MARGIN, y, W - MARGIN, y + len(lines) * step + MARGIN), radius=24, fill=(30, 30, 34))
-      y += MARGIN // 2
-      for s, color in lines:
-        d.text((2 * MARGIN, y), s, font=f, fill=color, anchor="lt")
-        y += step
+    self._reaction(d, overlay, t, y)
+
+  def _compact_panel(self, d, overlay: DriverOverlay, t, y):
+    """reaction first, as a 2x2 grid, then speed and status on one row, then gas and brake side by side"""
+    st = overlay.state(t, self.metric)
+    x = MARGIN
+    y = self._reaction_grid(d, overlay, t, y) + 16
+
+    speed = f"{st['speed']:.0f}"
+    d.text((x, y), speed, font=self.speed_font, fill=WHITE, anchor="lt")
+    sw = d.textlength(speed, font=self.speed_font)
+    d.text((x + sw + 16, y + 98), st['unit'], font=self.label_font, fill=LIGHTGRAY, anchor="ls")
+    d.text((W - MARGIN, y + 8), f"{st['a']:+.1f} m/s²", font=self.label_font, fill=SALMON if st['a'] < -2 else LIGHTGRAY, anchor="rt")
+    status = f"openpilot {'ENGAGED' if st['engaged'] else 'off'} · cruise {'on' if st['cruise'] else 'off'}"
+    d.text((W - MARGIN, y + 98), status, font=self.small_font, fill=BLUE if st['engaged'] else GRAY, anchor="rs")
+    y += 125
+
+    half = (W - 3 * MARGIN) // 2
+    for i, (label, frac, value, color, active) in enumerate((('GAS', st['gas_frac'], st['gas_text'], GREEN, st['gas']),
+                                                             ('BRAKE', st['brake_frac'], st['brake_text'], RED, st['brake']))):
+      bx = MARGIN + i * (half + MARGIN)
+      d.text((bx, y), label, font=self.label_font, fill=color if active else GRAY, anchor="lt")
+      d.text((bx + half, y), value, font=self.label_font, fill=WHITE if active else GRAY, anchor="rt")
+      self._bar(d, bx, y + 58, half, 34, frac, color, active)
 
 
-def make_vertical(video, story: Story, times, fps):
-  """lay the rendered clip out on story frames, replacing it"""
+def make_vertical(video, story: Story, times, fps, cabin_files=None, cabin_start_frame=0):
+  """lay the rendered clip out on story frames, replacing it. cabin_files: the clip's dcamera.hevc files in order, starting
+  cabin_start_frame frames into the first"""
   tmp = f"{video}.vertical.mp4"
-  cmd = [pcm_ffmpeg(), '-v', 'warning', '-y', '-i', video,
-         '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(fps), '-i', 'pipe:0',
-         '-filter_complex', f'[0:v]scale={W}:{story.video_h}[v];[1:v][v]overlay=0:{story.video_y}:shortest=1,format=yuv420p[out]',
+  inputs = ['-i', video, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(fps), '-i', 'pipe:0']
+  graph = f'[0:v]scale={W}:{story.video_h}[v];[1:v][v]overlay=0:{story.video_y}:shortest=1[s]'
+  if cabin_files and story.cabin_y is not None:
+    # raw hevc has no timestamps: number the frames at fps, cut the clip's frames, mirror it like the device does
+    inputs += ['-f', 'hevc', '-r', str(fps), '-i', 'concat:' + '|'.join(cabin_files)]
+    end_frame = cabin_start_frame + len(times)
+    cabin = f'trim=start_frame={cabin_start_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,hflip,crop=iw:iw*{CABIN_H}/{W},scale={W}:{CABIN_H}'
+    graph += f';[2:v]{cabin}[c];[s][c]overlay=0:{story.cabin_y}[s2]'
+    out = '[s2]'
+  else:
+    out = '[s]'
+  graph += f';{out}format=yuv420p[out]'
+  cmd = [pcm_ffmpeg(), '-v', 'warning', '-y', *inputs, '-filter_complex', graph,
          '-map', '[out]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', str(fps), tmp]
   proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
   assert proc.stdin is not None

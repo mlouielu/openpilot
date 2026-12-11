@@ -194,19 +194,20 @@ class DriverOverlay:
       st['brake_frac'], st['brake_text'] = float(brake), 'ON' if brake else 'off'
     return st
 
-  def reaction_lines(self, t):
-    """[(text, color)] of the reaction so far at route time t"""
+  def reaction_lines(self, t, short=False):
+    """[(key, text, color)] of the reaction so far at route time t, key being seen, gas_off, brake or stop"""
     r = self.reaction
     if r is None or t < r['seen']:
       return []
-    lines = [(f"SEEN +{min(t, r['brake'] or np.inf) - r['seen']:.2f} s", YELLOW)]
+    lines = [('seen', f"SEEN +{min(t, r['brake'] or np.inf) - r['seen']:.2f} s", YELLOW)]
     if r['gas_off'] is not None and t >= r['gas_off']:
-      lines.append((f"off gas  {r['gas_off'] - r['seen']:.2f} s", WHITE))
+      lines.append(('gas_off', f"off gas  {r['gas_off'] - r['seen']:.2f} s", WHITE))
     if r['brake'] is not None and t >= r['brake']:
-      lines.append(('already braking' if r['braking_already'] else f"BRAKE  {r['brake'] - r['seen']:.2f} s", RED))
+      lines.append(('brake', 'already braking' if r['braking_already'] else f"BRAKE  {r['brake'] - r['seen']:.2f} s", RED))
     if r['stop'] is not None and t >= r['stop']:
-      what = 'STOPPED' if r['standstill'] else 'slowest'
-      lines.append((f"{what}  {r['stop'] - r['brake']:.1f} s / {r['brake_dist']:.1f} m after brake", WHITE))
+      what, dt = 'STOPPED' if r['standstill'] else 'slowest', r['stop'] - r['brake']
+      text = f"{what} {dt:.1f} s · {r['brake_dist']:.0f} m" if short else f"{what}  {dt:.1f} s / {r['brake_dist']:.1f} m after brake"
+      lines.append(('stop', text, WHITE))
     return lines
 
   def render(self, gui_app, font, t, metric):
@@ -260,7 +261,7 @@ class DriverOverlay:
       x0, y0 = gui_app.width - int(1000 * k) - pad, gui_app.height - pad - len(lines) * (size + int(14 * k)) - 2 * pad
       rl.draw_rectangle(x0, y0, int(1000 * k), gui_app.height - pad - y0, bg)
       y = y0 + pad
-      for s, c in lines:
+      for _, s, c in lines:
         text(s, x0 + pad, y, size, c)
         y += size + int(14 * k)
 
