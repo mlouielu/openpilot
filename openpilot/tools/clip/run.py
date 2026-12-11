@@ -107,6 +107,8 @@ def load_route(name, data_dir):
 
 def setup_env(output_path: str, big: bool = False, speed: int = 1, target_mb: float = 0, duration: int = 0, headless: bool = True):
   os.environ.update({"RECORD": "1", "RECORD_OUTPUT": str(Path(output_path).with_suffix(".mp4"))})
+  # record at the UI's own size; auto scaling also opens a probe window first, which crashes the next init_window on some desktops
+  os.environ.setdefault("SCALE", "1")
   if headless:
     os.environ["OFFSCREEN"] = "1"
   if speed > 1:

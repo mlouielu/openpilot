@@ -136,6 +136,22 @@ def describe(r, metric):
   return lines
 
 
+def dump(series, start, end, step=0.25):
+  print(f"brand signals: gas_pct {len(series['gas_pct'].t)} samples, brake_p {len(series['brake_p'].t)} samples")
+  for k, s in series.items():
+    if s:
+      m = (s.t >= start) & (s.t <= end)
+      vals = s.values[m]
+      print(f"  {k:8s} {len(s.t):6d} samples, t {s.t[0]:8.2f}-{s.t[-1]:8.2f} s, in window: {m.sum():5d}"
+            + (f", min {vals.min():7.2f} max {vals.max():7.2f}" if m.any() else ""))
+    else:
+      print(f"  {k:8s} none")
+  print(f"{'t':>8s} {'mph':>5s} {'a':>5s} {'gas':>3s} {'gas%':>5s} {'brk':>3s} {'brk_p':>5s} {'op':>2s} {'acc':>3s}")
+  for t in np.arange(start, end, step):
+    row = [t, series['v'].at(t) * MS_TO_MPH, series['a'].at(t)] + [series[k].at(t) for k in ('gas', 'gas_pct', 'brake', 'brake_p', 'engaged', 'cruise')]
+    print("{:8.2f} {:5.1f} {:5.1f} {:3.0f} {:5.1f} {:3.0f} {:5.0f} {:2.0f} {:3.0f}".format(*row))
+
+
 class DriverOverlay:
   def __init__(self, series, seen=None):
     self.s = series
@@ -224,3 +240,15 @@ class DriverOverlay:
     for s, color in lines:
       text(s, x0 + pad, y, size, color)
       y += size + int(14 * k)
+
+
+if __name__ == "__main__":
+  import argparse
+  parser = argparse.ArgumentParser(description="print what the clip driver overlay reads from a segment's log")
+  parser.add_argument("log", help="rlog of one segment")
+  parser.add_argument("segment", type=int, help="its segment number")
+  parser.add_argument("start", type=float, help="route time, s")
+  parser.add_argument("end", type=float, help="route time, s")
+  parser.add_argument("--step", type=float, default=0.25)
+  args = parser.parse_args()
+  dump(load_driver_data([args.log], args.segment), args.start, args.end, args.step)
