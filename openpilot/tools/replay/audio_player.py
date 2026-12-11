@@ -99,9 +99,12 @@ class AudioPlayer:
 
   def start(self):
     import sounddevice as sd
+    # output devices often can't open the 16 kHz the mic records at, so decode straight to the device's rate
+    recorded = self.rate
+    self.rate = int(sd.query_devices(kind='output')['default_samplerate'])
     self.stream = sd.OutputStream(samplerate=self.rate, channels=1, dtype='float32', callback=self._callback)
     self.stream.start()
-    print(f'playing {len(self.files)} audio.ts files, {self.rate} Hz')
+    print(f'playing {len(self.files)} audio.ts files, recorded at {recorded} Hz, output at {self.rate} Hz')
 
   def stop(self):
     if self.stream is not None:
