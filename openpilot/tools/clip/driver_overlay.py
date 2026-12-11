@@ -175,6 +175,16 @@ def arrow_lines(cx, cy, size, left):
   return [(*tip, cx - d * size / 6, cy - size / 2), (*tip, cx - d * size / 6, cy + size / 2), (*tip, cx - d * size / 2, cy)]
 
 
+def place_labels(centers, widths, x0, x1, gap):
+  """left edges for labels centered where possible, pushed apart so they don't overlap, and kept within x0..x1"""
+  lefts = [min(max(c - w / 2, x0), x1 - w) for c, w in zip(centers, widths, strict=True)]
+  for i in range(1, len(lefts)):
+    lefts[i] = max(lefts[i], lefts[i - 1] + widths[i - 1] + gap)
+  for i in range(len(lefts) - 1, -1, -1):  # then back in from the right edge
+    lefts[i] = min(lefts[i], (lefts[i + 1] - gap if i + 1 < len(lefts) else x1) - widths[i])
+  return lefts
+
+
 def dump(series, start, end, step=0.25):
   print(f"brand signals: gas_pct {len(series['gas_pct'].t)} samples, brake_p {len(series['brake_p'].t)} samples")
   for k, s in series.items():
@@ -222,21 +232,37 @@ class DriverOverlay:
       st['brake_frac'], st['brake_text'] = float(brake), 'ON' if brake else 'off'
     return st
 
-  def reaction_lines(self, t, short=False):
-    """[(key, text, color)] of the reaction so far at route time t, key being seen, gas_off, brake or stop"""
+  def timeline(self, t):
+    """the reaction as a stopwatch from the moment something was seen, or None before then. Every time counts from seen:
+    elapsed (frozen at the end), the bar's phases, split marks as they're reached, and a summary of the phases so far"""
     r = self.reaction
     if r is None or t < r['seen']:
-      return []
-    lines = [('seen', f"SEEN +{min(t, r['brake'] or np.inf) - r['seen']:.2f} s", YELLOW)]
+      return None
+    seen, brake, stop = r['seen'], r['brake'], r['stop']
+    end = stop if stop is not None else (brake if brake is not None else seen + REACTION_WINDOW)
+    rel = min(t, end) - seen
+    react = (brake if brake is not None else end) - seen
+
+    phases = [(0.0, react, YELLOW)]
+    if brake is not None and stop is not None:
+      phases.append((react, stop - seen, RED))
+    splits = [(0.0, 'seen', YELLOW)]
     if r['gas_off'] is not None and t >= r['gas_off']:
-      lines.append(('gas_off', f"off gas  {r['gas_off'] - r['seen']:.2f} s", WHITE))
-    if r['brake'] is not None and t >= r['brake']:
-      lines.append(('brake', 'already braking' if r['braking_already'] else f"BRAKE  {r['brake'] - r['seen']:.2f} s", RED))
-    if r['stop'] is not None and t >= r['stop']:
-      what, dt = 'STOPPED' if r['standstill'] else 'slowest', r['stop'] - r['brake']
-      text = f"{what} {dt:.1f} s · {r['brake_dist']:.0f} m" if short else f"{what}  {dt:.1f} s / {r['brake_dist']:.1f} m after brake"
-      lines.append(('stop', text, WHITE))
-    return lines
+      splits.append((r['gas_off'] - seen, f"off gas {r['gas_off'] - seen:.2f}", WHITE))
+    if brake is not None and t >= brake:
+      splits.append((react, 'already braking' if r['braking_already'] else f"brake {react:.2f}", RED))
+    if stop is not None and t >= stop:
+      splits.append((stop - seen, f"{'stop' if r['standstill'] else 'slowest'} {stop - seen:.2f} · {r['brake_dist']:.0f} m", WHITE))
+
+    if brake is None:
+      summary, color = ('reacting…' if t < end else f'no brake in {REACTION_WINDOW:.0f} s'), YELLOW
+    elif t < brake:
+      summary, color = 'reacting…', YELLOW
+    elif stop is not None and t < stop:
+      summary, color = f"reaction {react:.2f} s + braking…", RED
+    else:
+      summary, color = f"reaction {react:.2f} + braking {(stop or brake) - brake:.2f} s", WHITE
+    return {'elapsed': rel, 'total': end - seen, 'phases': phases, 'splits': splits, 'summary': summary, 'color': color}
 
   def render(self, gui_app, font, t, metric):
     import raylib_nb as rl
@@ -300,15 +326,31 @@ class DriverOverlay:
     y += int(84 * k)
     text(f"t {t:7.2f} s", x, y, size, LIGHTGRAY)
 
-    # reaction, bottom right
-    lines = self.reaction_lines(t)
-    if lines:
-      x0, y0 = gui_app.width - int(1000 * k) - pad, gui_app.height - pad - len(lines) * (size + int(14 * k)) - 2 * pad
-      rl.draw_rectangle(x0, y0, int(1000 * k), gui_app.height - pad - y0, bg)
-      y = y0 + pad
-      for _, s, c in lines:
-        text(s, x0 + pad, y, size, c)
-        y += size + int(14 * k)
+    # reaction stopwatch, bottom right
+    tl = self.timeline(t)
+    if tl is not None:
+      bw, big_sz, small = int(1000 * k), int(76 * k), int(36 * k)
+      bar_h = int(26 * k)
+      box_h = 2 * pad + big_sz + int(16 * k) + bar_h + int(12 * k) + small
+      x0, y0 = gui_app.width - bw - pad, gui_app.height - pad - box_h
+      rl.draw_rectangle(x0, y0, bw, box_h, bg)
+      x, y, w = x0 + pad, y0 + pad, bw - 2 * pad
+      nw = text(f"{tl['elapsed']:.2f}", x, y, big_sz, tl['color'])
+      text("s", x + nw + int(10 * k), y + big_sz - small - int(6 * k), small, GRAY)
+      sw = int(measure_text_cached(font, tl['summary'], small).x)
+      text(tl['summary'], x + w - sw, y + big_sz - small - int(6 * k), small, LIGHTGRAY)
+      y += big_sz + int(16 * k)
+      rl.draw_rectangle(x, y, w, bar_h, rl.Color(255, 255, 255, 40))
+      for p0, p1, c in tl['phases']:
+        x_a, x_b = x + int(w * p0 / tl['total']), x + int(w * min(p1, tl['elapsed']) / tl['total'])
+        if x_b > x_a:
+          rl.draw_rectangle(x_a, y, x_b - x_a, bar_h, color(c))
+      y += bar_h + int(12 * k)
+      centers = [x + w * at / tl['total'] for at, _, _ in tl['splits']]
+      widths = [measure_text_cached(font, s, small).x for _, s, _ in tl['splits']]
+      for (_, s, c), cx, lx in zip(tl['splits'], centers, place_labels(centers, widths, x, x + w, 16 * k), strict=True):
+        rl.draw_rectangle(int(cx) - int(2 * k), y - int(10 * k), int(4 * k), int(8 * k), color(c))
+        text(s, int(lx), y, small, c)
 
 
 if __name__ == "__main__":

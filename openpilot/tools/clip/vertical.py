@@ -4,10 +4,10 @@ import os
 import subprocess
 from importlib.resources import files
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from openpilot.tools.clip.driver_overlay import BLUE, DARK, GRAY, GREEN, LIGHTGRAY, RED, SALMON, WHITE, YELLOW, DriverOverlay, arrow_lines, wheel_lines
+from openpilot.tools.clip.driver_overlay import (BLUE, DARK, GRAY, GREEN, LIGHTGRAY, RED, SALMON, WHITE, YELLOW, DriverOverlay, arrow_lines,
+                                                place_labels, wheel_lines)
 from openpilot.tools.replay.audio_player import pcm_ffmpeg
 
 W, H = 1080, 1920
@@ -37,7 +37,7 @@ class Story:
     self.speed_font = font("Inter-Bold.ttf", 110 if cabin else 190)
     self.label_font = font("Inter-SemiBold.ttf", 44 if cabin else 58)
     self.small_font = font("Inter-Medium.ttf", 40 if cabin else 50)
-    self.reaction_fonts = [font("Inter-Bold.ttf", s) for s in ((44, 40, 36, 32) if cabin else (56, 50, 44, 38))]
+    self.stopwatch_fonts = (font("JetBrainsMono-Medium.ttf", 64 if cabin else 80), font("Inter-SemiBold.ttf", 32 if cabin else 38))
     self.indicator_font = font("Inter-SemiBold.ttf", 40)
 
   def frame(self, t) -> bytes:
@@ -80,44 +80,38 @@ class Story:
     d.text((cx + r + 14, cy), f"{st['steer']:+.0f}°", font=self.indicator_font, fill=WHITE, anchor="lm")
     d.rounded_rectangle((x0 + 380, cy - 16, x0 + 530, cy + 16), radius=16, fill=RED if st['brake_light'] else DARK)
 
-  def _reaction_font(self, d, overlay: DriverOverlay):
-    # the largest size that fits every line, so it doesn't jump as lines appear
-    final = overlay.reaction_lines(np.inf)
-    return next((f for f in self.reaction_fonts if all(d.textlength(s, font=f) <= W - 4 * MARGIN for _, s, _ in final)), self.reaction_fonts[-1])
-
-  def _reaction(self, d, overlay: DriverOverlay, t, y, reserve=False):
-    """the reaction box; with reserve its space is kept even before anything is seen, so the rows below don't move"""
-    f = self._reaction_font(d, overlay)
-    step = int(f.size * 1.3)
-    lines = overlay.reaction_lines(t)
-    rows = max(len(overlay.reaction_lines(np.inf)), 1) if reserve else len(lines)
-    if not rows:
+  def _stopwatch(self, d, overlay: DriverOverlay, t, y):
+    """time since seen, the bar filling through reaction (yellow) and braking (red), and the splits under it. Its space is
+    kept from the start, so what's below doesn't move"""
+    if overlay.reaction is None:
       return y
-    if lines:
-      d.rounded_rectangle((MARGIN, y, W - MARGIN, y + len(lines) * step + MARGIN), radius=24, fill=BOX)
-    ty = y + MARGIN // 2
-    for _, s, color in lines:
-      d.text((2 * MARGIN, ty), s, font=f, fill=color, anchor="lt")
-      ty += step
-    return y + rows * step + MARGIN
-
-  def _reaction_grid(self, d, overlay: DriverOverlay, t, y):
-    """SEEN | off gas over BRAKE | STOPPED, its space kept from the start so the rows below don't move"""
-    cells = {'seen': (0, 0), 'gas_off': (0, 1), 'brake': (1, 0), 'stop': (1, 1)}
-    final = overlay.reaction_lines(np.inf, short=True)
-    if not final:
-      return y
-    cell_w = (W - 2 * MARGIN) // 2 - MARGIN
-    f = next((f for f in self.reaction_fonts if all(d.textlength(s, font=f) <= cell_w for _, s, _ in final)), self.reaction_fonts[-1])
-    step = int(f.size * 1.35)
-    rows = 2 if any(cells[k][0] for k, _, _ in final) else 1
-    lines = overlay.reaction_lines(t, short=True)
-    if lines:
-      d.rounded_rectangle((MARGIN, y, W - MARGIN, y + rows * step + MARGIN), radius=24, fill=BOX)
-    for key, s, color in lines:
-      row, col = cells[key]
-      d.text((2 * MARGIN + col * (cell_w + MARGIN), y + MARGIN // 2 + row * step), s, font=f, fill=color, anchor="lt")
-    return y + rows * step + MARGIN
+    big, small = self.stopwatch_fonts
+    bar_h = 26 if self.cabin else 32
+    pad = 22
+    box_h = 2 * pad + big.size + 18 + bar_h + 14 + small.size
+    tl = overlay.timeline(t)
+    if tl is None:
+      return y + box_h
+    d.rounded_rectangle((MARGIN, y, W - MARGIN, y + box_h), radius=24, fill=BOX)
+    x, w = 2 * MARGIN, W - 4 * MARGIN
+    ty = y + pad
+    number = f"{tl['elapsed']:.2f}"
+    d.text((x, ty), number, font=big, fill=tl['color'], anchor="lt")
+    d.text((x + d.textlength(number, font=big) + 10, ty + big.size), "s", font=small, fill=GRAY, anchor="ls")
+    d.text((x + w, ty + big.size), tl['summary'], font=small, fill=LIGHTGRAY, anchor="rs")
+    ty += big.size + 18
+    d.rectangle((x, ty, x + w, ty + bar_h), fill=(55, 55, 60))
+    for p0, p1, c in tl['phases']:
+      x_a, x_b = x + w * p0 / tl['total'], x + w * min(p1, tl['elapsed']) / tl['total']
+      if x_b > x_a:
+        d.rectangle((x_a, ty, x_b, ty + bar_h), fill=c)
+    ty += bar_h + 14
+    centers = [x + w * at / tl['total'] for at, _, _ in tl['splits']]
+    widths = [d.textlength(s, font=small) for _, s, _ in tl['splits']]
+    for (_, s, c), cx, lx in zip(tl['splits'], centers, place_labels(centers, widths, x, x + w, 18), strict=True):
+      d.rectangle((cx - 2, ty - 12, cx + 2, ty - 4), fill=c)
+      d.text((lx, ty), s, font=small, fill=c, anchor="lt")
+    return y + box_h
 
   def _bar(self, d, x, y, w, h, frac, color, active):
     d.rectangle((x, y, x + w, y + h), fill=(45, 45, 50))
@@ -148,13 +142,13 @@ class Story:
     d.text((W - MARGIN, y), f"cruise {'on' if st['cruise'] else 'off'}", font=self.small_font, fill=WHITE if st['cruise'] else GRAY, anchor="rt")
     y += 78
 
-    self._reaction(d, overlay, t, y)
+    self._stopwatch(d, overlay, t, y)
 
   def _compact_panel(self, d, overlay: DriverOverlay, t, y):
-    """reaction first, as a 2x2 grid, then speed and status on one row, then gas and brake side by side"""
+    """the reaction stopwatch first, then speed and status on one row, then gas and brake side by side"""
     st = overlay.state(t, self.metric)
     x = MARGIN
-    y = self._reaction_grid(d, overlay, t, y) + 16
+    y = self._stopwatch(d, overlay, t, y) + 16
 
     speed = f"{st['speed']:.0f}"
     d.text((x, y), speed, font=self.speed_font, fill=WHITE, anchor="lt")
