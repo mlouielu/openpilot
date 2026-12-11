@@ -50,6 +50,8 @@ def parse_args():
   parser.add_argument("--no-time-overlay", action="store_true", help="Disable time overlay")
   parser.add_argument("--driver", action="store_true", help="Show speed, gas, brake and engagement")
   parser.add_argument("--seen", type=float, help="Route time (s) something was first visible; shows the reaction time to brake (implies --driver)")
+  parser.add_argument("--no-audio", action="store_true", help="Leave out the audio from local audio.ts files")
+  parser.add_argument("--audio-offset", type=float, default=0.0, help="Shift the audio by this many seconds")
   args = parser.parse_args()
   args.driver = args.driver or args.seen is not None
 
@@ -97,6 +99,9 @@ class LocalRoute:
 
   def qcamera_paths(self):
     return self._files(FileName.QCAMERA)
+
+  def audio_paths(self):
+    return self._files(('audio.ts',))  # RecordAudioLocalOnly, never uploaded
 
 
 def load_route(name, data_dir):
@@ -326,7 +331,7 @@ def render_overlays(gui_app, font, big, metadata, title, start_time, frame_idx, 
 
 def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless: bool = True, big: bool = False,
          title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False,
-         driver: bool = False, seen: float | None = None):
+         driver: bool = False, seen: float | None = None, audio: bool = True, audio_offset: float = 0.0):
   timer, duration = Timer(), end - start
 
   import raylib_nb as rl
@@ -408,6 +413,15 @@ def clip(route: Route | LocalRoute, output: str, start: int, end: int, headless:
     gui_app.close()
     timer.lap("ffmpeg")
 
+  if audio and isinstance(route, LocalRoute):
+    from openpilot.tools.clip.audio import clip_audio, mux_audio
+    samples = clip_audio(route.audio_paths()[seg_start:seg_end], route.log_paths()[seg_start:seg_end], seg_start, start, end, audio_offset)
+    if samples is None:
+      logger.info("No audio.ts for this clip, leaving it silent")
+    else:
+      mux_audio(os.environ["RECORD_OUTPUT"], samples)
+      timer.lap("audio")
+
   if driver_overlay and driver_overlay.reaction is not None:
     for line in describe(driver_overlay.reaction, ui_state.is_metric):
       logger.info(line)
@@ -422,7 +436,8 @@ def main():
   headless = not args.windowed
   setup_env(args.output, big=args.big, speed=args.speed, target_mb=args.file_size, duration=args.end - args.start, headless=headless)
   clip(load_route(args.route, args.data_dir), args.output, args.start, args.end, headless,
-       args.big, args.title, not args.no_metadata, not args.no_time_overlay, args.qcam, args.driver, args.seen)
+       args.big, args.title, not args.no_metadata, not args.no_time_overlay, args.qcam, args.driver, args.seen,
+       not args.no_audio and args.speed == 1, args.audio_offset)
 
 
 if __name__ == "__main__":
