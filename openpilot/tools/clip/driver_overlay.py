@@ -10,6 +10,8 @@ STANDSTILL = 0.3  # m/s
 REACTION_WINDOW = 10.0  # s after "seen" to look for the driver's response
 STOP_WINDOW = 20.0  # s after braking to look for the stop
 MS_TO_MPH, MS_TO_KPH = 2.236936, 3.6
+FRAME_NS = 50_000_000  # road camera, 20 fps
+ROAD_ENCODE_IDX = ('narrowRoadEncodeIdx', 'roadEncodeIdx')
 
 # Mazda pedal signals on bus 0 that carState only has as booleans
 MAZDA_GAS = (0x202, 39, 10, 0.1)  # ENGINE_DATA.PEDAL_GAS, %
@@ -37,6 +39,16 @@ class Series:
     return self.values[max(i, 0)] if len(self.t) else np.nan
 
 
+def segment_start(msgs):
+  """logMonoTime of the segment's first road camera frame, so times match the video clip shows"""
+  starts = [getattr(m, m.which()).timestampSof - getattr(m, m.which()).segmentId * FRAME_NS for m in msgs if m.which() in ROAD_ENCODE_IDX]
+  if starts:
+    return float(np.median(starts))
+  # no video index: the first message, skipping stale ones logged with an earlier time
+  monos = np.array([m.logMonoTime for m in msgs])
+  return float(monos[monos > monos.max() - 70e9].min())
+
+
 def load_driver_data(log_paths, first_segment):
   data = {k: ([], []) for k in ('v', 'a', 'gas', 'brake', 'cruise', 'engaged', 'gas_pct', 'brake_p')}
   brand = None
@@ -51,13 +63,12 @@ def load_driver_data(log_paths, first_segment):
     msgs = list(LogReader(path))
     if not msgs:
       continue
-    t0 = min(m.logMonoTime for m in msgs)
+    t0 = segment_start(msgs)
+    brand = brand or next((m.carParams.brand for m in msgs if m.which() == 'carParams'), None)
     for m in msgs:
       which = m.which()
       t = seg * 60 + (m.logMonoTime - t0) / 1e9
-      if which == 'carParams':
-        brand = m.carParams.brand
-      elif which == 'carState':
+      if which == 'carState':
         cs = m.carState
         add('v', t, cs.vEgo)
         add('a', t, cs.aEgo)
