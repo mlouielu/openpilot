@@ -33,6 +33,8 @@ def find_audio(paths):
       files += p.rglob('audio.ts')
     elif p.is_file():
       files.append(p)
+    elif segments := sorted(d for d in p.parent.glob(f'{p.name}--*') if d.is_dir()):
+      files += (f for d in segments for f in d.rglob('audio.ts'))  # <dir>/<route> for the <route>--<n> folders
     else:
       raise FileNotFoundError(p)
   return files
