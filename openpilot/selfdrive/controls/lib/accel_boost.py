@@ -262,6 +262,38 @@ class ClosingGlide:
     return self.cap
 
 
+# Output smoothing, the Mazda's. The planner's pick switches between the MPC, cruise, the model and the caps above,
+# and a switch can step the request by 0.2-0.5 m/s^2, felt as a jerk. The request changes no faster than the stock
+# MRCC's own (its p99 over 0.5 s, 5 drives): speeding up, or letting off the brake, and slowing gently; firmer braking
+# goes through faster, and from SMOOTH_FIRM or for an FCW at once
+SMOOTH_SPEED_BP = [0., 10 * CV.MPH_TO_MS, 40 * CV.MPH_TO_MS]
+SMOOTH_RISE_V = [2.0, 0.8, 0.6]  # m/s^3
+SMOOTH_FALL_V = [1.2, 1.1, 0.8]
+SMOOTH_BRAKE_RELEASE = 1.0  # m/s^3, letting off the brake at least this fast
+SMOOTH_FIRM_BP, SMOOTH_FIRM_JERK = [-1.0, -0.5], [5.0, 0.]  # m/s^2 asked for: extra m/s^3 allowed slowing down
+SMOOTH_FIRM = -1.0  # m/s^2
+
+
+class OutputSmoother:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.a = 0.
+
+  def reset(self, a):
+    self.a = a
+
+  def update(self, a_target, v_ego, emergency=False):
+    if emergency or a_target <= SMOOTH_FIRM:
+      self.a = a_target
+      return self.a
+    rise = float(np.interp(v_ego, SMOOTH_SPEED_BP, SMOOTH_RISE_V))
+    if self.a < 0.:
+      rise = max(rise, SMOOTH_BRAKE_RELEASE)
+    fall = float(np.interp(v_ego, SMOOTH_SPEED_BP, SMOOTH_FALL_V)) + float(np.interp(a_target, SMOOTH_FIRM_BP, SMOOTH_FIRM_JERK))
+    self.a = float(np.clip(a_target, self.a - fall * self.dt, self.a + rise * self.dt))
+    return self.a
+
+
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
                         glided_accel: float) -> str:
   """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, 3 the closing glide"""

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening
+  ClosingGlide, CutInSoftening, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
@@ -106,3 +106,37 @@ class TestClosingGlide:
     released = [c for c in caps if c is not None]
     assert all(b >= a for a, b in itertools.pairwise(released))
     assert caps[-1] is None
+
+
+class TestOutputSmoother:
+  def steps(self, sm: OutputSmoother, a: float, v: float, seconds: float, emergency: bool = False) -> list:
+    return [sm.update(a, v, emergency) for _ in range(round(seconds / DT_MDL))]
+
+  def test_switch_to_more_gas_is_eased(self):
+    sm = OutputSmoother()
+    sm.reset(0.1)
+    out = self.steps(sm, 0.6, 60 * MPH, 2.)
+    assert max(b - a for a, b in itertools.pairwise([0.1, *out])) <= 0.6 * DT_MDL + 1e-9
+    assert abs(out[-1] - 0.6) < 1e-9
+
+  def test_launch_is_quicker(self):
+    sm = OutputSmoother()
+    sm.reset(0.)
+    assert self.steps(sm, 1.5, 0.5, 0.5)[-1] > 0.9
+
+  def test_gentle_slowing_is_eased(self):
+    sm = OutputSmoother()
+    sm.reset(0.4)
+    out = self.steps(sm, -0.2, 60 * MPH, 1.)
+    assert min(b - a for a, b in itertools.pairwise([0.4, *out])) >= -0.8 * DT_MDL - 1e-9
+
+  def test_firm_braking_goes_through(self):
+    sm = OutputSmoother()
+    sm.reset(0.4)
+    assert sm.update(-1.2, 60 * MPH) == -1.2
+    sm.reset(0.4)
+    out = self.steps(sm, -0.9, 60 * MPH, 0.4)
+    assert out[-1] == -0.9  # faster as it gets firmer
+    sm.reset(0.4)
+    assert sm.update(-0.3, 60 * MPH, emergency=True) == -0.3
+
