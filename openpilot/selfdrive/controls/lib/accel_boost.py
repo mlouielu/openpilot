@@ -243,10 +243,15 @@ class NewLead:
     return new
 
 
+CUTIN_AWAY = 0.3  # m/s the new lead is faster: pulling away, the floor holds ...
+CUTIN_AWAY_HOLD = 8.  # ... for up to this long
+
+
 class CutInSoftening:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.floor = None  # the MPC's braking allowed, while softening
+    self.held = 0.
     self.new_lead = NewLead(dt)
 
   def reset(self):
@@ -257,9 +262,12 @@ class CutInSoftening:
     """The MPC's request, its braking softened for a new lead"""
     d = lead.dRel if lead.present else None
     if self.new_lead.update(d):
-      self.floor = CUTIN_FLOOR
+      self.floor, self.held = CUTIN_FLOOR, 0.
     elif self.floor is not None:
-      self.floor -= CUTIN_FLOOR_RATE * self.dt
+      if d is not None and lead.vLead - v_ego > CUTIN_AWAY and self.held < CUTIN_AWAY_HOLD:
+        self.held += self.dt  # pulling away: the gap opens by itself
+      else:
+        self.floor -= CUTIN_FLOOR_RATE * self.dt
       if self.floor < CUTIN_FLOOR_END:
         self.floor = None
     if self.floor is None or d is None or not mpc_lead or a_mpc >= self.floor:
@@ -268,6 +276,34 @@ class CutInSoftening:
     ttc = d / closing if closing > 0.1 else float('inf')
     safe = min(float(np.interp(ttc, CUTIN_SAFE_TTC, [0., 1.])), float(np.interp(d / max(v_ego, 1.), CUTIN_SAFE_GAP, [0., 1.])))
     return a_mpc + safe * (self.floor - a_mpc)
+
+
+# Lead smoothing, the Mazda's. The camera's estimate of a lead's speed jumps +-1.5 m/s from second to second, and the
+# MPC following it asks for -0.05 to +0.35 and back every few seconds, felt in blend where it drives. With room
+# behind the lead its request is smoothed, the faster the firmer it brakes; near the bar's gap, or from
+# LEAD_SMOOTH_FIRM, it goes through
+LEAD_SMOOTH_TAU = 1.5  # s
+LEAD_SMOOTH_DOWN_BP, LEAD_SMOOTH_DOWN_TAU = [-0.5, -0.2], [0.3, 1.5]  # m/s^2 asked for: s on the way down
+LEAD_SMOOTH_MARGIN = 0.3  # s over the bar's following time, and nearer: no smoothing
+LEAD_SMOOTH_FIRM = -0.5  # m/s^2, and harder: no smoothing
+
+
+class LeadSmoothing:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.a = None
+
+  def reset(self):
+    self.a = None
+
+  def update(self, a_mpc, mpc_lead, v_ego, lead, t_follow):
+    room = lead.present and lead.dRel > (t_follow + LEAD_SMOOTH_MARGIN) * max(v_ego, 1.)
+    if not mpc_lead or not room or a_mpc <= LEAD_SMOOTH_FIRM or self.a is None:
+      self.a = a_mpc
+    else:
+      tau = LEAD_SMOOTH_TAU if a_mpc > self.a else float(np.interp(a_mpc, LEAD_SMOOTH_DOWN_BP, LEAD_SMOOTH_DOWN_TAU))
+      self.a += (a_mpc - self.a) * self.dt / (tau + self.dt)
+    return self.a
 
 
 # Closing glide, the Mazda's. At highway speed, a lead the car is closing in on, e.g. a slowing jam ahead, caps the

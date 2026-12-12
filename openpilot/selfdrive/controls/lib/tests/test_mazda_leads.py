@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, OutputSmoother
+  ClosingGlide, CutInSoftening, LeadSmoothing, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
@@ -34,6 +34,13 @@ class TestCutInSoftening:
     assert abs(outs[0] - CUTIN_FLOOR) < 1e-9
     assert abs(outs[-1] - (CUTIN_FLOOR - CUTIN_FLOOR_RATE * (len(outs) - 1) * DT_MDL)) < 1e-6
     assert all(b <= a + 1e-9 for a, b in itertools.pairwise(outs))
+
+  def test_pulling_away_holds_on(self):
+    soft = CutInSoftening()
+    self.follow(soft, 60., 25.)
+    v = 25.
+    outs = [soft.update(-0.7, True, v, lead(25. + i * DT_MDL, v + 1.)) for i in range(round(4. / DT_MDL))]
+    assert max(abs(o - CUTIN_FLOOR) for o in outs) < 1e-9  # still -0.15 after 4 s, the gap opening
 
   def test_close_or_fast_brakes_at_once(self):
     v = 25.
@@ -146,4 +153,22 @@ class TestOutputSmoother:
     assert out[-1] == -0.9  # faster as it gets firmer
     sm.reset(0.4)
     assert sm.update(-0.3, 60 * MPH, emergency=True) == -0.3
+
+
+class TestLeadSmoothing:
+  def test_noise_with_room_is_smoothed(self):
+    sm = LeadSmoothing()
+    v = 24.
+    raw = [0.35 if (i // 40) % 2 else -0.05 for i in range(round(20. / DT_MDL))]  # +-0.2 every 2 s
+    out = [sm.update(a, True, v, lead(2.5 * v, v), 1.4) for a in raw]
+    assert max(out[100:]) - min(out[100:]) < 0.6 * (max(raw) - min(raw))
+
+  def test_near_the_bar_or_firm_goes_through(self):
+    sm = LeadSmoothing()
+    v = 24.
+    sm.update(0.3, True, v, lead(2.5 * v, v), 1.4)
+    assert sm.update(-0.1, True, v, lead(1.5 * v, v), 1.4) == -0.1  # inside the bar + 0.3 s
+    sm.update(0.3, True, v, lead(2.5 * v, v), 1.4)
+    assert sm.update(-0.6, True, v, lead(2.5 * v, v), 1.4) == -0.6  # firm braking
+    assert sm.update(0.4, False, v, lead(2.5 * v, v), 1.4) == 0.4  # not the MPC's lead
 
