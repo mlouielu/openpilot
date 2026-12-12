@@ -1,6 +1,7 @@
 import os
 import operator
 import platform
+import time
 
 from opendbc.car.structs import car
 from openpilot.common.params import Params
@@ -65,7 +66,9 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
 def police_recording(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return params.get_bool("PoliceRecording")
+  # the stop time holds even if policerecd dies
+  stop_at = params.get("PoliceRecordingStopAt", return_default=True) or 0.
+  return params.get_bool("PoliceRecording") and (stop_at <= 0. or time.monotonic() < stop_at)
 
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
