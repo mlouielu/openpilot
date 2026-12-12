@@ -7,8 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, OutputSmoother, SetSpeedBlend, \
-  SetSpeedPull, longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, GradeEstimate, OutputSmoother, \
+  SetSpeedBlend, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -53,6 +53,7 @@ class LongitudinalPlanner:
     self.closing_glide = ClosingGlide() if mazda_long else None
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
+    self.grade = GradeEstimate()  # uphill, the set-speed pull and blend ask for no more than its stock MRCC
     self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
@@ -151,6 +152,8 @@ class LongitudinalPlanner:
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     output_a_target_unpulled = output_a_target_e2e
     if self.set_speed_pull is not None:
+      orientation = sm['carControl'].orientationNED
+      grade = self.grade.update(orientation[1] if len(orientation) == 3 else None, v_ego)
       blended = self.mazda_blended.on()
       if blended != self.blended:  # switched: the one coming in starts from the model's request and builds up
         self.blended = blended
@@ -158,11 +161,11 @@ class LongitudinalPlanner:
         self.set_speed_blend.reset()
       if blended:
         output_a_target_e2e = self.set_speed_blend.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                          output_a_target_mpc, sm['modelV2'])
+                                                          output_a_target_mpc, sm['modelV2'], grade)
       else:
         lead = sm['radarState'].leadOne
         output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                         lead.dRel if lead.present else None, sm['modelV2'])
+                                                         lead.dRel if lead.present else None, sm['modelV2'], grade)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
