@@ -8,7 +8,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CutInSoftening, \
-  GradeEstimate, OutputSmoother, SetSpeedBlend, SetSpeedPull, longitudinal_source
+  GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -50,6 +50,7 @@ class LongitudinalPlanner:
     # and its leads: braking softened for a cut-in with time to spare, a glide for one it's closing in on at highway speed
     mazda_long = self.set_speed_pull is not None
     self.cut_in = CutInSoftening() if mazda_long else None
+    self.lead_smoothing = LeadSmoothing() if mazda_long else None
     self.closing_glide = ClosingGlide() if mazda_long else None
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
@@ -97,6 +98,7 @@ class LongitudinalPlanner:
         self.set_speed_blend.reset()
       if self.cut_in is not None:
         self.cut_in.reset()
+        self.lead_smoothing.reset()
       if self.closing_glide is not None:
         self.closing_glide.reset()
       if self.smoother is not None:
@@ -139,6 +141,8 @@ class LongitudinalPlanner:
     if self.cut_in is not None:
       mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
       output_a_target_mpc = self.cut_in.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne)
+      output_a_target_mpc = self.lead_smoothing.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne,
+                                                       t_follow if t_follow is not None else follow_time(4))
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
