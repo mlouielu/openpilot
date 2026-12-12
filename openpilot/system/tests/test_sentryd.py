@@ -94,6 +94,21 @@ class TestSentry:
     t, clips = run(sentry, t, 30., moving=True)
     assert clips == 0
 
+  def test_states(self):
+    sentry = Sentry()
+    sentry.update(0., False, STILL)
+    assert sentry.state == "off" and sentry.arms_at is None
+    t, _ = run(sentry, 0., 1.)
+    assert sentry.state == "arming" and sentry.arms_at == DT + ARM_DELAY_S
+    t, _ = run(sentry, t, ARM_DELAY_S)
+    assert sentry.state == "armed"
+    t, _ = run(sentry, t, 5., moving=True)
+    assert sentry.state == "recording"
+    sentry.update(t + DT, False, STILL)
+    assert sentry.state == "recording"  # a clip runs out even when the engine starts
+    sentry.update(t + CLIP_S, True, None)
+    assert sentry.state == "no sensor"
+
 
 class TestPowerLog:
   def test_sample_units(self):

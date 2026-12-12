@@ -90,6 +90,7 @@ class Sentry:
     self.recording_until: float | None = None
     self.quiet_until = 0.
     self.clip_starts: deque[float] = deque()
+    self.state = "off"  # off, no sensor, arming, armed or recording; SentryState for ssh and the home screen
 
   def set_settings(self, settings: SentrySettings) -> None:
     self.settings = settings
@@ -99,8 +100,24 @@ class Sentry:
   def recording(self) -> bool:
     return self.recording_until is not None
 
+  @property
+  def arms_at(self) -> float | None:
+    return self.armed_since + self.settings.arm_delay_s if self.armed_since is not None else None
+
   def update(self, t: float, parked: bool, accel: tuple[float, float, float] | None) -> bool:
     """parked: enabled, engine off, offroad and not police recording. accel: None when stale. True when a clip starts"""
+    clip_started = self._update(t, parked, accel)
+    if self.recording:
+      self.state = "recording"
+    elif not parked:
+      self.state = "off"
+    elif accel is None:
+      self.state = "no sensor"
+    else:
+      self.state = "arming" if t < (self.arms_at or 0.) else "armed"
+    return clip_started
+
+  def _update(self, t: float, parked: bool, accel: tuple[float, float, float] | None) -> bool:
     if self.recording_until is not None and t >= self.recording_until:
       self.recording_until = None
       self.quiet_until = t + COOLDOWN_S
@@ -141,6 +158,7 @@ def main():
   clip_t: float | None = None
   clip_time = 0
   preserved = False
+  state_prev: tuple[str, float | None] | None = None
   settings_t = 0.
   power_log_t: float | None = None
   shutdown_logged = False
@@ -189,6 +207,11 @@ def main():
       params.put("SentryRecordingUntil", sentry.recording_until)
       # wall time, for the event list
       clip_t, clip_time, preserved = t, int(datetime.datetime.now().timestamp()), False
+
+    # only on changes; arms_at is monotonic time, for the home screen's countdown
+    if (sentry.state, sentry.arms_at) != state_prev:
+      state_prev = (sentry.state, sentry.arms_at)
+      params.put("SentryState", {"state": sentry.state, "arms_at": sentry.arms_at})
 
     if clip_t is not None:
       if not preserved and t - clip_t > PRESERVE_AFTER_S:
