@@ -330,7 +330,7 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None):
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None, stop_distance=None):
     t_follow = get_T_FOLLOW(personality) if t_follow is None else t_follow
 
     lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
@@ -353,6 +353,9 @@ class LongitudinalMpc:
     self.params[:,0] = ACCEL_MIN
     self.params[:,1] = ACCEL_MAX
     self.params[:,2] = np.min(x_obstacles, axis=1)
+    if stop_distance is not None:
+      # STOP_DISTANCE is built into the solver: moving the obstacle away by the difference stops that much nearer
+      self.params[:,2] += STOP_DISTANCE - stop_distance
     self.params[:,3] = np.copy(self.a_prev)
     self.params[:,4] = t_follow
     self.params[:,5] = LEAD_DANGER_FACTOR
