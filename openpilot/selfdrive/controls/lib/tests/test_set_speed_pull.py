@@ -5,8 +5,8 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import GRADE_OFFSET_INIT, PULL_CLEAR_TIME, PULL_W_RISE, GradeEstimate, SetSpeedBlend, \
-  SetSpeedPull, longitudinal_source, stock_cruise_accel, stock_overspeed_accel
+from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_MAX, GRADE_OFFSET_INIT, PULL_CLEAR_TIME, PULL_W_RISE, CatchUp, \
+  GradeEstimate, SetSpeedBlend, SetSpeedPull, longitudinal_source, stock_cruise_accel, stock_overspeed_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -141,6 +141,25 @@ class TestSetSpeedPull:
     assert SetSpeedPull.glide(-0.5, 55 * MPH, vc) == -0.5  # far over: slows like stock and upstream
     assert SetSpeedPull.glide(-0.05, 50 * MPH, vc) == -0.05  # never harder than cruise itself asks
     assert SetSpeedPull.glide(0.3, 40 * MPH, vc) == 0.3  # under the set speed: untouched
+
+  def test_glide_is_tighter_off_a_descent(self):
+    vc = 55 * MPH
+    assert SetSpeedPull.glide(-0.5, 56.5 * MPH, vc, grade=-0.03) == stock_overspeed_accel(56.5 * MPH, vc)  # downhill: stock's
+    assert abs(SetSpeedPull.glide(-0.5, 56.25 * MPH, vc, grade=0.) - stock_overspeed_accel(57.5 * MPH, vc)) < 1e-9  # flat: double
+    assert SetSpeedPull.glide(-0.5, 56.5 * MPH, vc, grade=0.) < SetSpeedPull.glide(-0.5, 56.5 * MPH, vc, grade=-0.03)
+
+  def test_catch_up(self):
+    cu = CatchUp()
+    v, vc = 54 * MPH, 55 * MPH
+    out = [cu.update(v, vc, True) for _ in range(round(4. / DT_MDL))]
+    assert abs(out[-1] - 0.2) < 0.01  # 1 mph under for 4 s: 0.05 per s
+    assert max(cu.update(v, vc, True) for _ in range(round(20. / DT_MDL))) == CATCHUP_MAX
+    assert cu.update(v, vc, False) < CATCHUP_MAX  # a slowdown or a lead: it lets go
+    for _ in range(round(3. / DT_MDL)):
+      cu.update(55.5 * MPH, vc, True)
+    assert cu.c == 0.  # over the set speed: gone
+    assert abs(stock_cruise_accel(54 * MPH, vc, 0., catch_up=0.2) - stock_cruise_accel(54 * MPH, vc) - 0.2) < 1e-9
+    assert stock_cruise_accel(54 * MPH, vc, 0.06, catch_up=0.3) <= 0.30 + 1e-9  # never past the uphill cap
 
   def test_longitudinal_source(self):
     assert longitudinal_source(0, True, 0.1, 0.1, 2.0, 2.0) == "lead"

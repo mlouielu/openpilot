@@ -71,19 +71,52 @@ PULL_CLEAR_TIME = 1.5  # ... s without one
 # cruise asks for its -0.5 floor from about 1 mph over, so it brakes on every descent
 GLIDE_OVER_BP = [x * CV.MPH_TO_MS for x in (0.5, 1.5, 2.5, 4., 6.5)]
 GLIDE_OVER_V = [-0.01, -0.10, -0.17, -0.34, -0.50]
+# that tolerance is for descents: off them, on the flat or uphill, the speed carried over from one coasts on at 1-2 mph
+# over, so there being over the set speed counts double: 1 mph over asks for stock's 2 mph
+GLIDE_GRADE_BP, GLIDE_OVER_SCALE = [-0.02, -0.005], [1.0, 2.0]
 
 
-def stock_overspeed_accel(v_ego: float, v_cruise: float) -> float:
-  """What the stock MRCC asks for this far over the set speed"""
-  return float(np.interp(v_ego - v_cruise, GLIDE_OVER_BP, GLIDE_OVER_V))
+def stock_overspeed_accel(v_ego: float, v_cruise: float, grade: float | None = None) -> float:
+  """What the stock MRCC asks for this far over the set speed, on a descent; tighter off one. None: stock's"""
+  scale = 1.0 if grade is None else float(np.interp(grade, GLIDE_GRADE_BP, GLIDE_OVER_SCALE))
+  return float(np.interp((v_ego - v_cruise) * scale, GLIDE_OVER_BP, GLIDE_OVER_V))
 
 
-def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0.) -> float:
-  """What the stock MRCC asks for this far under the set speed, at this speed and grade"""
+def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0., catch_up: float = 0.) -> float:
+  """What the stock MRCC asks for this far under the set speed, at this speed and grade, plus the catch-up"""
   gap = v_cruise - v_ego
   uphill = np.interp(gap, UPHILL_GAP_BP, [np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_NEAR_V),
                                           np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_FAR_V)])
-  return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)), float(uphill))
+  return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)) + catch_up, float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
+             float(uphill))
+
+
+# Catch-up, the Mazda's. Near the set speed the request grows with how far under it the car is, so up a hill, where
+# the car needs more to hold its speed, it settles ~1 mph under (stock holds it, median +0.0 mph uphill). Under the
+# set speed with no slowdown and no near lead, this builds up slowly on top, and lets go at the set speed
+CATCHUP_KI = 0.05 / CV.MPH_TO_MS  # m/s^2 per s, per m/s under the set speed (0.05 per mph)
+CATCHUP_MAX = 0.3  # m/s^2
+CATCHUP_MIN_GAP = 0.2 * CV.MPH_TO_MS
+CATCHUP_BLEED = 0.3  # m/s^3, letting go
+CATCHUP_LEAD_GAP = 3.  # s, a lead nearer than this is the MPC's
+
+
+class CatchUp:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.c = 0.
+
+  def reset(self):
+    self.c = 0.
+
+  def update(self, v_ego, v_cruise, active):
+    gap = v_cruise - v_ego
+    if active and gap > CATCHUP_MIN_GAP:
+      self.c = min(self.c + CATCHUP_KI * gap * self.dt, CATCHUP_MAX)
+    else:
+      bleed = 2 * CATCHUP_BLEED if gap < 0. else CATCHUP_BLEED  # over the set speed: faster
+      self.c = max(self.c - bleed * self.dt, 0.)
+    return self.c
 
 
 # Uphill the stock MRCC asks for less: its median ACCEL_CMD goes from +0.37 on the flat to +0.22-0.26 on 3-8% grades
@@ -138,9 +171,9 @@ class SetSpeedPull:
     self.clear_time = 0.0
 
   @staticmethod
-  def glide(a_cruise, v_ego, v_cruise):
+  def glide(a_cruise, v_ego, v_cruise, grade=None):
     """The cruise request over the set speed, no harder than the stock MRCC's"""
-    return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise)) if v_ego > v_cruise else a_cruise
+    return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise, grade)) if v_ego > v_cruise else a_cruise
 
   def _update_weight(self, output_a_target_e2e, v_ego, model, w_lead=1.0):
     drop = planned_drop(v_ego, model)
@@ -155,11 +188,11 @@ class SetSpeedPull:
       rise = PULL_W_RISE * self.dt if self.clear_time >= PULL_CLEAR_TIME else 0.0
       self.w = float(np.clip(min(w_plan, w_brake, w_lead), self.w - PULL_W_FALL * self.dt, self.w + rise))
 
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model, grade=0.):
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model, grade=0., catch_up=0.):
     """The model's request blended toward the stock MRCC's. lead_d: m to the lead, None for none"""
     w_lead = float(np.interp(lead_d / max(v_ego, 1.), PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W)) if lead_d is not None else 1.0
     self._update_weight(output_a_target_e2e, v_ego, model, w_lead)
-    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade))
+    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up))
     return output_a_target_e2e + self.w * max(target - output_a_target_e2e, 0.0)
 
 
@@ -169,9 +202,9 @@ class SetSpeedBlend(SetSpeedPull):
   without its lead fade, so the model's own distance to a lead doesn't count:
     acc = min(mpc, cruise target)
     request = acc - (1 - w) * max(acc - model, 0)"""
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model, grade=0.):
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model, grade=0., catch_up=0.):
     self._update_weight(output_a_target_e2e, v_ego, model)
-    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade)) if v_ego < v_cruise else a_cruise
+    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up)) if v_ego < v_cruise else a_cruise
     acc = min(a_mpc, target)
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 
