@@ -254,6 +254,9 @@ class Car:
     sa_send.stockAcc.accelCmd = self.stock_acc.accel_cmd
     sa_send.stockAcc.leadDetected = self.stock_acc.lead_detected
     sa_send.stockAcc.leadDistanceBars = self.stock_acc.lead_distance_bars
+    if self.mazda_long.enabled:
+      sa_send.stockAcc.owner = self.mazda_long.owner(self.radar_owned)
+      sa_send.stockAcc.followBars = self.mazda_long.bars
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty
