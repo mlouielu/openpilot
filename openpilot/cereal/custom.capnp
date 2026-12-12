@@ -26,9 +26,10 @@ struct StockAcc @0xaedffd8f31e7b55d {
 
   enum Owner {
     stock @0;
-    takingOver @1;  # asked for openpilot, waiting for a stop with stock cruise off
+    takingOver @1;  # asked for openpilot, waiting for stock cruise to end (or a stop, above the moving takeover speed)
     openpilot @2;  # the stock radar is silenced: openpilot controls speed and the radar's AEB is off
     handingBack @3;
+    radarBooting @4;  # handed back: the stock radar restarts and doesn't take SET yet
   }
 }
 
