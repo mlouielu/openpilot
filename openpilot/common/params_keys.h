@@ -115,6 +115,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"PandaHeartbeatLost", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"PairingEmail", {PERSISTENT, STRING}},
     {"PairingProvider", {PERSISTENT, STRING}},
+    {"PoliceRecording", {PERSISTENT, BOOL}},
+    {"PoliceRecordingStopAt", {CLEAR_ON_MANAGER_START, FLOAT, "0.0"}},
     {"PrimeType", {PERSISTENT, INT}},
     {"RecordAudio", {PERSISTENT, BOOL}},
     {"RecordAudioLocalOnly", {PERSISTENT, BOOL}},
