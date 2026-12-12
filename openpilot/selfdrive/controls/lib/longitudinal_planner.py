@@ -7,8 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, GradeEstimate, OutputSmoother, \
-  SetSpeedBlend, SetSpeedPull, longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CutInSoftening, \
+  GradeEstimate, OutputSmoother, SetSpeedBlend, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -54,6 +54,7 @@ class LongitudinalPlanner:
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
     self.grade = GradeEstimate()  # uphill, the set-speed pull and blend ask for no more than its stock MRCC
+    self.catch_up = CatchUp()  # and it holds the set speed up a hill instead of settling under it
     self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
@@ -100,6 +101,7 @@ class LongitudinalPlanner:
         self.closing_glide.reset()
       if self.smoother is not None:
         self.smoother.reset(self.output_a_target)
+        self.catch_up.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -144,31 +146,38 @@ class LongitudinalPlanner:
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     a_cruise_unglided = self.a_cruise
-    if self.set_speed_pull is not None and not sm['controlsState'].forceDecel:
-      # the Mazda glides over the set speed like its stock MRCC
-      self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise)
+    grade, catch_up = 0., 0.
+    if self.set_speed_pull is not None:
+      orientation = sm['carControl'].orientationNED
+      grade = self.grade.update(orientation[1] if len(orientation) == 3 else None, v_ego)
+      lead = sm['radarState'].leadOne
+      lead_near = lead.present and lead.dRel < CATCHUP_LEAD_GAP * v_ego
+      weight = (self.set_speed_blend if self.blended else self.set_speed_pull).w  # last cycle's: no slowdown
+      catch_up = self.catch_up.update(v_ego, v_cruise, weight >= 0.5 and not lead_near and not sm['controlsState'].forceDecel)
+      if not sm['controlsState'].forceDecel:
+        # the Mazda glides over the set speed like its stock MRCC, on a descent
+        self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise, grade)
+    a_cruise = self.a_cruise + catch_up  # the planner's state stays without the catch-up
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     output_a_target_unpulled = output_a_target_e2e
     if self.set_speed_pull is not None:
-      orientation = sm['carControl'].orientationNED
-      grade = self.grade.update(orientation[1] if len(orientation) == 3 else None, v_ego)
       blended = self.mazda_blended.on()
       if blended != self.blended:  # switched: the one coming in starts from the model's request and builds up
         self.blended = blended
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
       if blended:
-        output_a_target_e2e = self.set_speed_blend.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                          output_a_target_mpc, sm['modelV2'], grade)
+        output_a_target_e2e = self.set_speed_blend.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
+                                                          output_a_target_mpc, sm['modelV2'], grade, catch_up)
       else:
         lead = sm['radarState'].leadOne
-        output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                         lead.dRel if lead.present else None, sm['modelV2'], grade)
+        output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
+                                                         lead.dRel if lead.present else None, sm['modelV2'], grade, catch_up)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
+                  (a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
     if self.closing_glide is not None:
       cap = self.closing_glide.update(v_ego, sm['radarState'].leadOne, t_follow if t_follow is not None else follow_time(4), a_prev)
@@ -177,8 +186,8 @@ class LongitudinalPlanner:
 
     chosen = min(range(len(candidates)), key=lambda i: candidates[i][0])
     mpc_lead = candidates[0][1] in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
-    self.long_source = (longitudinal_source(chosen, mpc_lead, output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, self.a_cruise),
-                        output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, self.a_cruise, output_a_target_mpc)
+    self.long_source = (longitudinal_source(chosen, mpc_lead, output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, a_cruise),
+                        output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, a_cruise, output_a_target_mpc)
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
