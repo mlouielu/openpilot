@@ -10,6 +10,7 @@ import time
 from opendbc.car.structs import car
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
+from openpilot.system.loggerd.preserve import preserve_current_segment
 
 ButtonType = car.CarState.ButtonEvent.Type
 
@@ -61,7 +62,6 @@ class PoliceRecording:
 
 def main():
   params = Params()
-  pm = messaging.PubMaster(['userBookmark'])
   sm = messaging.SubMaster(['pandaStates'])
   car_state_sock = messaging.sub_sock('carState', timeout=100)
 
@@ -93,7 +93,7 @@ def main():
       params.put_bool("PoliceRecording", armed)
     if (armed and not armed_prev) or rec.engine_off_while_armed:
       # keeps the deleter off these segments
-      pm.send('userBookmark', messaging.new_message('userBookmark'))
+      preserve_current_segment()
 
     if rec.stop_at != stop_at_prev:
       params.put("PoliceRecordingStopAt", rec.stop_at or 0.)
