@@ -4,7 +4,8 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import PULL_OPEN_ROAD_TIME, SetSpeedPull, stock_cruise_accel, stock_overspeed_accel
+from openpilot.selfdrive.controls.lib.accel_boost import PULL_OPEN_ROAD_TIME, SetSpeedPull, longitudinal_source, stock_cruise_accel, \
+  stock_overspeed_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 
@@ -79,3 +80,11 @@ class TestSetSpeedPull:
     assert SetSpeedPull.glide(-0.5, 55 * mph, vc) == -0.5  # far over: slows like stock and upstream
     assert SetSpeedPull.glide(-0.05, 50 * mph, vc) == -0.05  # never harder than cruise itself asks
     assert SetSpeedPull.glide(0.3, 40 * mph, vc) == 0.3  # under the set speed: untouched
+
+  def test_longitudinal_source(self):
+    assert longitudinal_source(0, True, 0.1, 0.1, 2.0, 2.0) == "lead"
+    assert longitudinal_source(0, False, 0.1, 0.1, 2.0, 2.0) == "cruise"  # the MPC's own cruise
+    assert longitudinal_source(1, False, 0.1, 0.1, -0.5, -0.5) == "cruise"
+    assert longitudinal_source(1, False, 0.1, 0.1, -0.5, -0.1) == "glide"
+    assert longitudinal_source(2, False, 0.1, 0.1, 2.0, 2.0) == "model"
+    assert longitudinal_source(2, False, 0.1, 0.7, 2.0, 2.0) == "pull"

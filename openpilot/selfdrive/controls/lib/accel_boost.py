@@ -108,3 +108,13 @@ class SetSpeedPull:
     target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise))
     self.pull = target if target < self.pull else min(target, self.pull + PULL_JERK * self.dt)
     return max(output_a_target_e2e, self.pull)
+
+
+def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
+                        glided_accel: float) -> str:
+  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model"""
+  if chosen == 0:
+    return "lead" if mpc_lead else "cruise"
+  if chosen == 1:
+    return "glide" if glided_accel > cruise_accel + 1e-4 else "cruise"
+  return "pull" if pulled_accel > model_accel + 1e-4 else "model"

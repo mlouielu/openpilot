@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedPull
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -42,6 +42,7 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()
     # the Mazda: on an open road the set speed lifts the model's acceleration to its stock MRCC's
     self.set_speed_pull = SetSpeedPull() if CP.brand == "mazda" and CP.openpilotLongitudinalControl else None
+    self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
 
@@ -118,12 +119,14 @@ class LongitudinalPlanner:
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
+    a_cruise_unglided = self.a_cruise
     if self.set_speed_pull is not None and not sm['controlsState'].forceDecel:
       # the Mazda glides over the set speed like its stock MRCC
       self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    output_a_target_unpulled = output_a_target_e2e
     if self.set_speed_pull is not None:
       output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
                                                        sm['radarState'].leadOne.present, sm['modelV2'])
@@ -132,6 +135,10 @@ class LongitudinalPlanner:
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
 
+    chosen = min(range(len(candidates)), key=lambda i: candidates[i][0])
+    mpc_lead = candidates[0][1] in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
+    self.long_source = (longitudinal_source(chosen, mpc_lead, output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, self.a_cruise),
+                        output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, self.a_cruise, output_a_target_mpc)
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
@@ -161,3 +168,12 @@ class LongitudinalPlanner:
     longitudinalPlan.allowBrake = True
 
     pm.send('longitudinalPlan', plan_send)
+
+    # the Mazda's: which request set the acceleration, the set-speed pull and glide included
+    if self.set_speed_pull is not None:
+      src_send = messaging.new_message('longitudinalSource')
+      src_send.valid = plan_send.valid
+      source = src_send.longitudinalSource
+      source.source, *accels = self.long_source
+      source.modelAccel, source.pulledAccel, source.cruiseAccel, source.glidedAccel, source.mpcAccel = (float(a) for a in accels)
+      pm.send('longitudinalSource', src_send)
