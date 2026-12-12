@@ -467,8 +467,8 @@ class SelfdriveD:
       if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
-    # Decrement personality on distance button press
-    if self.CP.openpilotLongitudinalControl:
+    # Decrement personality on distance button press. The Mazda's distance buttons step its stock bars instead (mazda_long)
+    if self.CP.openpilotLongitudinalControl and self.CP.brand != "mazda":
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
         self.personality = (self.personality - 1) % 3
         self.params.put('LongitudinalPersonality', self.personality)
