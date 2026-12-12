@@ -69,7 +69,7 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'])
+    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'radarState'])
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks', 'brakeLights', 'stockAcc', 'mazdaFuel'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -160,7 +160,7 @@ class Car:
     self.mazda_fuel = MazdaFuel(self.CP)
     self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
     self.radar_owned = False
-    self.mazda_long_apply()
+    self.mazda_long_apply(self.CS_prev)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -212,10 +212,14 @@ class Car:
 
     return CS, RD
 
-  def mazda_long_apply(self):
+  def mazda_long_apply(self, CS: car.CarState):
     # the stock radar keeps the bus until a held distance+ asks for openpilot longitudinal
     if self.mazda_long.enabled:
       self.CI.CC.radar_release_requested = not self.mazda_long.want_openpilot
+      # how far the lead is, for the cluster
+      lead = self.sm['radarState'].leadOne
+      fresh = self.sm.alive['radarState'] and lead.present and CS.vEgo > 1.
+      self.CI.CC.lead_distance_level = self.mazda_long.lead_level(lead.dRel / CS.vEgo if fresh else None)
 
   def state_publish(self, CS: car.CarState, RD: structs.RadarDataT | None):
     """carState and carParams publish loop"""
@@ -288,7 +292,7 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
-      self.mazda_long_apply()
+      self.mazda_long_apply(CS)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
