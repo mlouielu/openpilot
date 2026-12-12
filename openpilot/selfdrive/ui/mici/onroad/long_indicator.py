@@ -19,6 +19,7 @@ SOURCE_COLORS = {
   'glide': (80, 160, 255),  # cruise softened over the set speed
   'lead': (255, 170, 40),
   'closing': (190, 120, 255),  # gliding or braking gently for a lead it's closing in on at highway speed
+  'curve': (255, 120, 200),  # slowing early for a bend ahead, e.g. an exit ramp
 }
 SOURCE_FONT_SIZE = 28
 SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confidence ball
