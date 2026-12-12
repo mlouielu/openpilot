@@ -9,7 +9,7 @@ PLAN_GATE = [-0.5, 1.0]  # m/s the plan runs ahead of holding the current speed:
 def get_accel_boost(personality=log.LongitudinalPersonality.standard):
   # extra accel on top of the model's in m/s^2, and the extra fraction of the model's accel when speeding up
   if personality==log.LongitudinalPersonality.relaxed:
-    return 0.0, 0.0
+    return 0.1, 0.05
   elif personality==log.LongitudinalPersonality.standard:
     return 0.15, 0.1
   elif personality==log.LongitudinalPersonality.aggressive:
