@@ -78,9 +78,41 @@ def stock_overspeed_accel(v_ego: float, v_cruise: float) -> float:
   return float(np.interp(v_ego - v_cruise, GLIDE_OVER_BP, GLIDE_OVER_V))
 
 
-def stock_cruise_accel(v_ego: float, v_cruise: float) -> float:
-  """What the stock MRCC asks for this far under the set speed, at this speed"""
-  return min(float(np.interp(v_cruise - v_ego, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)))
+def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0.) -> float:
+  """What the stock MRCC asks for this far under the set speed, at this speed and grade"""
+  return min(float(np.interp(v_cruise - v_ego, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
+             float(np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_V)))
+
+
+# Uphill the stock MRCC asks for less: its median ACCEL_CMD goes from +0.37 on the flat to +0.22-0.26 on 3-8% grades
+# (3 h of stock MRCC), and the car, gaining little, keeps its gear at ~2000 rpm. Asking for the flat's on a hill holds
+# a lower gear and revs to 3500+ before it shifts up. The set-speed pull and blend ask no more than this uphill
+UPHILL_GRADE_BP = [0.015, 0.03, 0.045, 0.06]
+UPHILL_CAP_V = [3.0, 0.45, 0.35, 0.30]  # m/s^2
+
+# The grade, from the calibrated pitch in carControl.orientationNED. It reads ~2.7% steeper than the road's, measured
+# against the car's accelerometer over 8 routes (the camera's calibration isn't level with gravity); the offset is
+# learned as the long-term mean pitch, roads averaging out flat over a while
+GRADE_OFFSET_INIT = 0.027
+GRADE_OFFSET_TAU = 1200.  # s
+GRADE_OFFSET_LIMITS = (-0.03, 0.08)
+GRADE_TAU = 1.  # s
+GRADE_MIN_SPEED = 5.  # m/s
+
+
+class GradeEstimate:
+  def __init__(self, dt=DT_MDL):
+    self.offset = FirstOrderFilter(GRADE_OFFSET_INIT, GRADE_OFFSET_TAU, dt)
+    self.grade = FirstOrderFilter(0., GRADE_TAU, dt)
+
+  def update(self, pitch: float | None, v_ego: float) -> float:
+    """The road's grade, + uphill, 0 without a pitch"""
+    if pitch is None:
+      return self.grade.update(0.)
+    slope = float(np.sin(pitch))
+    if v_ego > GRADE_MIN_SPEED:
+      self.offset.x = float(np.clip(self.offset.update(slope), *GRADE_OFFSET_LIMITS))
+    return self.grade.update(slope - self.offset.x)
 
 
 def planned_drop(v_ego: float, model) -> float:
@@ -118,11 +150,11 @@ class SetSpeedPull:
       rise = PULL_W_RISE * self.dt if self.clear_time >= PULL_CLEAR_TIME else 0.0
       self.w = float(np.clip(min(w_plan, w_brake, w_lead), self.w - PULL_W_FALL * self.dt, self.w + rise))
 
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model):
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model, grade=0.):
     """The model's request blended toward the stock MRCC's. lead_d: m to the lead, None for none"""
     w_lead = float(np.interp(lead_d / max(v_ego, 1.), PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W)) if lead_d is not None else 1.0
     self._update_weight(output_a_target_e2e, v_ego, model, w_lead)
-    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise))
+    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade))
     return output_a_target_e2e + self.w * max(target - output_a_target_e2e, 0.0)
 
 
@@ -132,9 +164,9 @@ class SetSpeedBlend(SetSpeedPull):
   without its lead fade, so the model's own distance to a lead doesn't count:
     acc = min(mpc, cruise target)
     request = acc - (1 - w) * max(acc - model, 0)"""
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model):
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model, grade=0.):
     self._update_weight(output_a_target_e2e, v_ego, model)
-    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise)) if v_ego < v_cruise else a_cruise
+    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade)) if v_ego < v_cruise else a_cruise
     acc = min(a_mpc, target)
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 

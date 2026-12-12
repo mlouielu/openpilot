@@ -5,8 +5,8 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import PULL_CLEAR_TIME, PULL_W_RISE, SetSpeedBlend, SetSpeedPull, longitudinal_source, \
-  stock_cruise_accel, stock_overspeed_accel
+from openpilot.selfdrive.controls.lib.accel_boost import GRADE_OFFSET_INIT, PULL_CLEAR_TIME, PULL_W_RISE, GradeEstimate, SetSpeedBlend, \
+  SetSpeedPull, longitudinal_source, stock_cruise_accel, stock_overspeed_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -109,6 +109,27 @@ class TestSetSpeedPull:
       assert abs(blend.update(a_e2e, 2.0, v, vc, 0.3, model(v, plan_accel, stop)) - min(a_e2e, 0.3)) < 1e-9
     blend = SetSpeedBlend()
     assert abs(blend.update(0.1, 2.0, v, vc, -1.0, model(v)) + 1.0) < 1e-9  # the MPC braking for a lead always counts
+
+  def test_uphill_asks_less(self):
+    v, vc = 45 * MPH, 60 * MPH
+    flat = stock_cruise_accel(v, vc)
+    assert stock_cruise_accel(v, vc, 0.01) == flat
+    assert abs(stock_cruise_accel(v, vc, 0.06) - 0.30) < 1e-6
+    assert stock_cruise_accel(v, vc, -0.05) == flat  # downhill: as on the flat
+    pull = pulling(v, vc)
+    assert abs(pull.update(0.1, 2.0, v, vc, None, model(v), grade=0.056) - stock_cruise_accel(v, vc, 0.056)) < 1e-6
+    assert pull.update(0.7, 2.0, v, vc, None, model(v), grade=0.056) == 0.7  # the model's own isn't capped
+
+  def test_grade_estimate(self):
+    est = GradeEstimate()
+    pitch = float(np.arcsin(GRADE_OFFSET_INIT + 0.05))  # 5% up, as the calibrated pitch reads it
+    for _ in range(round(5. / DT_MDL)):
+      grade = est.update(pitch, 20.)
+    assert abs(grade - 0.05) < 0.005
+    assert abs(est.update(None, 20.)) < grade  # no pitch: back toward flat
+    for _ in range(round(3600. / DT_MDL)):  # an hour on a road reading 1% steeper: that's the offset
+      est.update(float(np.arcsin(GRADE_OFFSET_INIT + 0.01)), 20.)
+    assert abs(est.offset.x - (GRADE_OFFSET_INIT + 0.01)) < 0.002
 
   def test_glide_over_the_set_speed(self):
     vc = 45 * MPH
