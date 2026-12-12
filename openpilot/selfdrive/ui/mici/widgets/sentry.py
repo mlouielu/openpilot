@@ -22,7 +22,11 @@ class SentryEventsDialog(NavScroller):
     cards = []
     for event in reversed(events):
       when = datetime.datetime.fromtimestamp(event.get("time", 0)).strftime("%b %d %H:%M")
-      cards.append(GreyBigButton(when, event.get("route", "") or "no route"))
+      detail = event.get("route", "") or "no route"
+      if "peak" in event:
+        # the jolt that started it, so a firm bump stands out from wind
+        detail += f"\njolt {event['peak']:.2f} m/s2 in {event['window_s']:.1f} s"
+      cards.append(GreyBigButton(when, detail))
     if not cards:
       cards.append(GreyBigButton("no sentry clips", ""))
     self._scroller.add_widgets(cards)
