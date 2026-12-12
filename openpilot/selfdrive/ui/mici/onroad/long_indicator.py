@@ -33,7 +33,7 @@ class LongIndicator(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     long = ui_state.has_longitudinal_control
     # where the car switches between its stock ACC and openpilot, show the one in control: the dial for stock, the
-    # bars for openpilot, blinking while it switches
+    # bars for openpilot, blinking while it switches, and the dial breathing slowly while the stock radar restarts
     stock_acc = ui_state.sm['stockAcc']
     switchable = ui_state.started and stock_acc.followBars > 0
     blink = 1.
@@ -42,6 +42,8 @@ class LongIndicator(Widget):
       long = owner in ('openpilot', 'takingOver')
       if owner in ('takingOver', 'handingBack'):
         blink = 0.3 + 0.7 * (0.5 + 0.5 * np.cos(rl.get_time() * 6.))
+      elif owner == 'radarBooting':
+        blink = 0.15 + 0.45 * (0.5 + 0.5 * np.cos(rl.get_time() * 2.))
     dial_alpha, icons_alpha = (self._alpha_filter.update(np.array([not long, long]) * self._should_draw) * blink).tolist()
     disengaged = self._status.weight(UIStatus.DISENGAGED)
     dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
