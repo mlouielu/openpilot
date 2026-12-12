@@ -247,6 +247,7 @@ class Car:
       mf_send.valid = CS.canValid
       mf_send.mazdaFuel.tripAvgMpg = self.mazda_fuel.trip_avg_mpg
       mf_send.mazdaFuel.driveAvgMpg = self.mazda_fuel.drive_avg_mpg
+      mf_send.mazdaFuel.peekCount = self.mazda_fuel.peek_count
       self.pm.send('mazdaFuel', mf_send)
 
     if RD is not None:

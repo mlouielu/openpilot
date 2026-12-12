@@ -44,6 +44,7 @@ FONT_SIZES = FontSizes()
 INTER_BASELINE = 2728 / (2728 + 680) * FONT_SCALE
 FUEL_PUMP_SIZE = 0.65  # x the unit text's size
 STOPPED_MPG_FIELDS = (None, 'driveAvgMpg', 'tripAvgMpg')  # mazdaFuel field by StoppedMpg: off, this drive, trip A
+MPG_PEEK_S = 5.  # how long a double press of distance+ at 4 bars shows the mpg while driving
 # Inter's blank margin beside each glyph's ink, as a share of the font size: Bold digits' right, SemiBold digits' left
 # and the SemiBold dot's either side. For spacing the mpg's decimal by what's visible
 INTER_BOLD_DIGIT_RSB = dict(zip('0123456789', (0.05, 0.114, 0.053, 0.052, 0.044, 0.048, 0.05, 0.047, 0.048, 0.048), strict=True))
@@ -154,6 +155,8 @@ class HudRenderer(Widget):
     self._stopped_mpg_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
     self._stopped_mpg = 0.
     self._stopped_mpg_field: str | None = None
+    self._mpg_peek_count = 0
+    self._mpg_peek_until = 0.
     self._current_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
@@ -301,6 +304,14 @@ class HudRenderer(Widget):
     _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
 
+  def _mpg_peeking(self) -> bool:
+    if ui_state.received_since_started('mazdaFuel'):
+      count = ui_state.sm['mazdaFuel'].peekCount
+      if count > self._mpg_peek_count:  # card restarts it from 0 each drive
+        self._mpg_peek_until = rl.get_time() + MPG_PEEK_S
+      self._mpg_peek_count = count
+    return rl.get_time() < self._mpg_peek_until
+
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit in the set speed's spot, swapping out while the set speed or personality shows."""
     showing_set_speed = self.is_cruise_set and 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE
@@ -308,15 +319,23 @@ class HudRenderer(Widget):
     if self.is_cruise_set:
       alpha *= 1 - self._set_speed_alpha
     self._current_speed_alpha = alpha
+    peeking = self._mpg_peeking()
     if alpha < 1e-2:
       return
 
-    # stopped, the speed reads 0 and says nothing: show an average mpg there instead
+    # stopped, the speed reads 0 and says nothing: show an average mpg there instead,
+    # and while driving for a few seconds when asked, falling back to the other average if the chosen one has none yet
     avg = None
     field = STOPPED_MPG_FIELDS[ui_state.stopped_mpg] if 0 <= ui_state.stopped_mpg < len(STOPPED_MPG_FIELDS) else None
-    if field and ui_state.received_since_started('mazdaFuel'):
-      avg = getattr(ui_state.sm['mazdaFuel'], field) or None  # 0: no average yet
-    stopped = self._stopped_mpg_filter.update(avg is not None and ui_state.sm['carState'].vEgo < 0.3)
+    fields = [field] if field else []
+    if peeking:
+      fields += [f for f in STOPPED_MPG_FIELDS[1:] if f != field]
+    if ui_state.received_since_started('mazdaFuel'):
+      for f in fields:
+        if avg := getattr(ui_state.sm['mazdaFuel'], f) or None:  # 0: no average yet
+          field = f
+          break
+    stopped = self._stopped_mpg_filter.update(avg is not None and (ui_state.sm['carState'].vEgo < 0.3 or peeking))
     if avg is not None:
       self._stopped_mpg, self._stopped_mpg_field = avg, field
 
