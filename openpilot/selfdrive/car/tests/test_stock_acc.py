@@ -20,7 +20,8 @@ class TestStockAcc(OpenpilotTestCase):
     stock_acc = StockAcc(car.CarParams(brand="mazda", carFingerprint="MAZDA_CX5_2022"))
     assert stock_acc.available
     packer = CANPacker("mazda_2017")
-    for i, (accel_cmd, expected) in enumerate([(0, 0.0), (1024, 1.0), (-1269, -1269 / 1024), (4095, 4095 / 1024), (-4096, -4.0)]):
+    # m/s^2 in 1/1024 steps from -4
+    for i, (accel_cmd, expected) in enumerate([(0., 0.0), (1., 1.0), (-1269 / 1024, -1269 / 1024), (4095 / 1024, 4095 / 1024), (-4., -4.0)]):
       stock_acc.update(crz_info(packer, accel_cmd, i * 20_000_000))
       assert abs(stock_acc.accel_cmd - expected) < 1e-6, (accel_cmd, stock_acc.accel_cmd)
 

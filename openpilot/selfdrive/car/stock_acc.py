@@ -5,8 +5,6 @@ from opendbc.car.mazda.values import DBC as MAZDA_DBC
 from opendbc.car.structs import car
 
 MAZDA_PT_BUS = 0
-# CRZ_INFO.ACCEL_CMD is 1/1024 m/s^2 per bit, -4 to 4 m/s^2. Fit against aEgo while stock ACC drove: r 0.89, 0.25 s ahead
-MAZDA_ACCEL_CMD_SCALE = 1 / 1024
 
 
 class StockAcc:
@@ -27,7 +25,8 @@ class StockAcc:
     if self.cp is None:
       return
     self.cp.update(can_list)
-    self.accel_cmd = self.cp.vl["CRZ_INFO"]["ACCEL_CMD"] * MAZDA_ACCEL_CMD_SCALE
+    # the DBC scales it to m/s^2. Fit against aEgo while stock ACC drove: r 0.89, 0.25 s ahead
+    self.accel_cmd = self.cp.vl["CRZ_INFO"]["ACCEL_CMD"]
     # the cluster's car icon, as in the 2022 fork. Unverified, the DBC also names this bit ACC_GAS_MAYBE
     self.lead_detected = self.cp.vl["CRZ_CTRL"]["RADAR_HAS_LEAD"] == 1
     # 0 no lead, 1 farthest to 5 nearest. Unverified
