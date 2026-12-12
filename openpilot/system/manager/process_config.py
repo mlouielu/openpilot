@@ -88,6 +88,7 @@ procs = [
   PythonProcess("micd", "openpilot.system.micd", or_(iscar, police_recording)),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
   PythonProcess("policerecd", "openpilot.system.policerecd", always_run),
+  PythonProcess("sentryd", "openpilot.system.sentryd", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),

@@ -1,0 +1,80 @@
+from openpilot.system.sentryd import Sentry, MotionDetector, ARM_DELAY_S, CLIP_S, COOLDOWN_S, DT, MAX_CLIPS_PER_HOUR, SENSITIVITY, \
+                                     WARNING_COUNT, WINDOW_S
+
+STILL = (0., 0., 9.81)
+
+
+def shake(i: int) -> tuple[float, float, float]:
+  return (0., 0., 9.81 + (SENSITIVITY * 2 if i % 2 else 0.))
+
+
+def run(sentry: Sentry, t: float, seconds: float, parked: bool = True, moving: bool = False) -> tuple[float, int]:
+  """step at 10 Hz, returns the time after and how many clips started"""
+  clips = 0
+  for i in range(round(seconds / DT)):
+    t += DT
+    clips += sentry.update(t, parked, shake(i) if moving else STILL)
+  return t, clips
+
+
+def armed_sentry() -> tuple[Sentry, float]:
+  sentry = Sentry()
+  t, _ = run(sentry, 0., ARM_DELAY_S + 1.)
+  return sentry, t
+
+
+class TestMotionDetector:
+  def test_small_changes_are_ignored(self):
+    m = MotionDetector()
+    assert not any(m.update(i * DT, (0., 0., 9.81 + (SENSITIVITY / 2 if i % 2 else 0.))) for i in range(100))
+
+  def test_sustained_motion_is_an_event(self):
+    m = MotionDetector()
+    events = [m.update(i * DT, shake(i)) for i in range(WARNING_COUNT + 1)]
+    assert events.index(True) == WARNING_COUNT
+
+  def test_triggers_spread_out_too_far_are_not_an_event(self):
+    m = MotionDetector()
+    t = 0.
+    for _ in range(WARNING_COUNT * 2):
+      m.update(t, STILL)
+      assert not m.update(t + DT, shake(1))
+      t += WINDOW_S / (WARNING_COUNT - 1) + 1.
+
+
+class TestSentry:
+  def test_motion_before_arming_is_ignored(self):
+    sentry = Sentry()
+    _, clips = run(sentry, 0., ARM_DELAY_S - 5., moving=True)
+    assert clips == 0
+
+  def test_motion_once_armed_records_a_clip(self):
+    sentry, t = armed_sentry()
+    t, clips = run(sentry, t, 5., moving=True)
+    assert clips == 1 and sentry.recording
+    t, _ = run(sentry, t, CLIP_S)
+    assert not sentry.recording
+
+  def test_no_new_clip_while_recording_or_settling(self):
+    sentry, t = armed_sentry()
+    t, clips = run(sentry, t, CLIP_S + COOLDOWN_S - 1., moving=True)
+    assert clips == 1
+    t, clips = run(sentry, t, 10., moving=True)
+    assert clips == 1
+
+  def test_clips_per_hour_are_capped(self):
+    sentry, t = armed_sentry()
+    t, clips = run(sentry, t, 3600. - ARM_DELAY_S - 10., moving=True)
+    assert clips == MAX_CLIPS_PER_HOUR
+
+  def test_engine_on_disarms(self):
+    sentry, t = armed_sentry()
+    t, _ = run(sentry, t, 1., parked=False)
+    t, clips = run(sentry, t, 5., moving=True)
+    assert clips == 0
+
+  def test_stale_sensor_disarms(self):
+    sentry, t = armed_sentry()
+    sentry.update(t + DT, True, None)
+    t, clips = run(sentry, t + DT, 5., moving=True)
+    assert clips == 0
