@@ -49,6 +49,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
   cruiseAccel @3 :Float32;  # cruise's request before the glide
   glidedAccel @4 :Float32;  # cruise's request after the glide
   mpcAccel @5 :Float32;  # the following-distance MPC's request
+  blended @6 :Bool;  # blended (the MPC and cruise drive, the model for slowdowns) in place of the set-speed pull
 
   enum Source {
     model @0;

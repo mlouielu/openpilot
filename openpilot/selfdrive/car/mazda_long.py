@@ -1,3 +1,4 @@
+import itertools
 import time
 
 from opendbc.car.can_definitions import CanData
@@ -29,7 +30,7 @@ def follow_time(bars: int) -> float:
 # the cluster's lead distance, 1 (farther than four bars), 2 to 4 (at four to two bars), 5 (at one bar or nearer).
 # The levels meet halfway between the bars' following times
 _TIMES = [FOLLOW_TIMES_S[b] for b in (4, 3, 2, 1)]
-LEAD_LEVEL_EDGES_S = (_TIMES[0] + (_TIMES[0] - _TIMES[1]) / 2, *((a + b) / 2 for a, b in zip(_TIMES, _TIMES[1:], strict=False)))
+LEAD_LEVEL_EDGES_S = (_TIMES[0] + (_TIMES[0] - _TIMES[1]) / 2, *((a + b) / 2 for a, b in itertools.pairwise(_TIMES)))
 LEAD_LEVEL_HYST_S = 0.05
 
 
@@ -144,6 +145,24 @@ class MazdaFollowBars:
       bars = self._params.get("MazdaFollowBars", return_default=True)
       self._bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
     return self._bars
+
+
+class MazdaBlended:
+  """MazdaLongBlended, the on-screen switch between the set-speed pull and blended, for the planner. False off the Mazda"""
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._on = False
+    self._read_t = float('-inf')
+
+  def on(self) -> bool:
+    if not self.enabled:
+      return False
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      self._on = bool(self._params.get_bool("MazdaLongBlended"))
+    return self._on
 
 
 class SwitchChime:

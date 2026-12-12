@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedPull, longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedBlend, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.mazda_long import STOP_DISTANCE_M, MazdaFollowBars, follow_time
+from openpilot.selfdrive.car.mazda_long import STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, follow_time
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -42,6 +42,10 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()
     # the Mazda: on an open road the set speed lifts the model's acceleration to its stock MRCC's
     self.set_speed_pull = SetSpeedPull() if CP.brand == "mazda" and CP.openpilotLongitudinalControl else None
+    # or blended in its place, switched on the screen
+    self.set_speed_blend = SetSpeedBlend()
+    self.mazda_blended = MazdaBlended(CP, Params())
+    self.blended = False
     self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
@@ -81,6 +85,7 @@ class LongitudinalPlanner:
       self.curve_speed.reset()
       if self.set_speed_pull is not None:
         self.set_speed_pull.reset()
+        self.set_speed_blend.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -130,9 +135,18 @@ class LongitudinalPlanner:
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     output_a_target_unpulled = output_a_target_e2e
     if self.set_speed_pull is not None:
-      lead = sm['radarState'].leadOne
-      output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                       lead.dRel if lead.present else None, sm['modelV2'])
+      blended = self.mazda_blended.on()
+      if blended != self.blended:  # switched: the one coming in starts from the model's request and builds up
+        self.blended = blended
+        self.set_speed_pull.reset()
+        self.set_speed_blend.reset()
+      if blended:
+        output_a_target_e2e = self.set_speed_blend.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
+                                                          output_a_target_mpc, sm['modelV2'])
+      else:
+        lead = sm['radarState'].leadOne
+        output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
+                                                         lead.dRel if lead.present else None, sm['modelV2'])
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
@@ -179,4 +193,5 @@ class LongitudinalPlanner:
       source = src_send.longitudinalSource
       source.source, *accels = self.long_source
       source.modelAccel, source.pulledAccel, source.cruiseAccel, source.glidedAccel, source.mpcAccel = (float(a) for a in accels)
+      source.blended = self.blended
       pm.send('longitudinalSource', src_send)
