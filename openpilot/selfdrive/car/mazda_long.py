@@ -6,12 +6,15 @@ from opendbc.car.structs import car
 # Mazda, decoded from raw bytes like mazda_fuel
 MAZDA_PT_BUS = 0
 MAZDA_CRZ_BTNS = 157  # 0x9d
+MAZDA_CRZ_INFO = 539  # 0x21b
 MAZDA_CRZ_CTRL = 540  # 0x21c
 TAKEOVER_HOLD_S = 2.0
 POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
 PENDING_TIMEOUT_S = 60.  # asked to take over: wait this long for stock cruise to be cancelled
 # a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
 MOVING_TAKEOVER_MAX_KPH = 130.
+# handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
+RADAR_BOOT_TIMEOUT_S = 60.
 
 # following time per stock distance bar
 FOLLOW_TIMES_S = {4: 3.0, 3: 2.55, 2: 2.25, 1: 2.0}
@@ -53,6 +56,9 @@ class MazdaLong:
     self._pressed: dict[str, int | None] = {"less": None, "more": None}  # when each button went down
     self._hold_done = False
     self._lead_level = 0
+    self.radar_booting = False  # handed back, until the radar first takes SET again
+    self._boot_ns = 0
+    self._radar_owned_prev = False
 
   def lead_level(self, gap_s: float | None) -> int | None:
     """The cluster's lead distance for the time gap to the lead, None when there is no gap to go by"""
@@ -71,16 +77,24 @@ class MazdaLong:
           # each button with its inverted copy
           self._button("less", bool(dat[0] & 0x80) and not dat[1] & 0x01, nanos, cc_enabled, radar_owned)
           self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, cc_enabled, radar_owned)
+        elif address == MAZDA_CRZ_INFO and self.radar_booting and len(dat) > 4 and dat[4] & 0x04:
+          self.radar_booting = False  # ACC_SET_ALLOWED: ready
         elif address == MAZDA_CRZ_CTRL and not radar_owned:
           # follow the stock setting while the radar has the bus, 1 is 4 bars ... 4 is 1 bar, 0 cruise unavailable
           setting = (dat[2] >> 2) & 0x7
           if 1 <= setting <= 4:
             self.bars = 5 - setting
 
+    if self._radar_owned_prev and not radar_owned:
+      self.radar_booting, self._boot_ns = True, can_list[-1][0]
+    self._radar_owned_prev = radar_owned
+    if self.radar_booting and (self.want_openpilot or can_list[-1][0] - self._boot_ns > RADAR_BOOT_TIMEOUT_S * 1e9):
+      self.radar_booting = False
+
     if self._back_after_disengage and not cc_enabled:
       self._back_after_disengage = self.want_openpilot = False
     elif self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
-      self.want_openpilot = False  # never got to a stop
+      self.want_openpilot = False  # stock cruise never ended
 
   def _button(self, name: str, pressed: bool, nanos: int, cc_enabled: bool, radar_owned: bool) -> None:
     since = self._pressed[name]
@@ -106,10 +120,12 @@ class MazdaLong:
         self.bars = max(self.bars - 1, 1)
 
   def owner(self, radar_owned: bool) -> str:
-    """who controls speed: stock, takingOver, openpilot or handingBack, as custom.StockAcc.Owner"""
+    """who controls speed: stock, takingOver, openpilot, handingBack or radarBooting, as custom.StockAcc.Owner"""
     if radar_owned:
       return "openpilot" if self.want_openpilot else "handingBack"
-    return "takingOver" if self.want_openpilot else "stock"
+    if self.want_openpilot:
+      return "takingOver"
+    return "radarBooting" if self.radar_booting else "stock"
 
   @property
   def follow_time(self) -> float:
@@ -133,3 +149,14 @@ class MazdaFollowBars:
       bars = self._params.get("MazdaFollowBars", return_default=True)
       self._bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
     return self._bars
+
+
+class SwitchChime:
+  """A chime once a switch is done: openpilot holds the radar, or the restarted stock radar takes SET again"""
+  def __init__(self):
+    self._owner = ""
+
+  def update(self, owner: str) -> bool:
+    done = (self._owner, owner) in (("takingOver", "openpilot"), ("radarBooting", "stock"))
+    self._owner = owner
+    return done

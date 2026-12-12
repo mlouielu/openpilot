@@ -1,7 +1,7 @@
 from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import car
-from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_PT_BUS, POLICE_HOLD_S, TAKEOVER_HOLD_S, \
-                                             LEAD_LEVEL_EDGES_S, follow_time, lead_distance_level
+from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
+                                             TAKEOVER_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, lead_distance_level
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
@@ -13,6 +13,11 @@ def btns(less: bool = False, more: bool = False) -> CanData:
 
 def crz_ctrl(setting: int) -> CanData:
   return CanData(MAZDA_CRZ_CTRL, bytes([0, 0, setting << 2, 0, 0, 0, 0, 0]), MAZDA_PT_BUS)
+
+
+def crz_info(set_allowed: bool) -> CanData:
+  # the radar's own, idle: byte 4 0xc0, ACC_SET_ALLOWED adds 0x04
+  return CanData(MAZDA_CRZ_INFO, bytes.fromhex("01ffe3ff") + bytes([0xc4 if set_allowed else 0xc0]) + bytes.fromhex("8000c0"), MAZDA_PT_BUS)
 
 
 class Car:
@@ -151,6 +156,47 @@ class TestMazdaLong:
     assert c.ml.lead_level(2.76) == 2
     assert c.ml.lead_level(None) is None
     assert c.ml.lead_level(2.76) == 3  # a new lead starts fresh
+
+  def handed_back(self) -> Car:
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.owned = True
+    c.step()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.owned = False
+    c.step()
+    return c
+
+  def test_radar_boots_until_it_takes_set(self):
+    c = self.handed_back()
+    assert c.ml.owner(c.owned) == "radarBooting"
+    c.step(crz_info(False), seconds=12.)
+    assert c.ml.owner(c.owned) == "radarBooting"
+    c.step(crz_info(True))
+    assert c.ml.owner(c.owned) == "stock"
+
+  def test_radar_boot_times_out(self):
+    c = self.handed_back()
+    c.step(crz_info(False), seconds=59.)
+    assert c.ml.radar_booting
+    c.step(crz_info(False), seconds=2.)
+    assert c.ml.owner(c.owned) == "stock"
+
+  def test_no_boot_without_a_handback(self):
+    c = Car()
+    c.step(crz_info(False), seconds=5.)
+    assert c.ml.owner(c.owned) == "stock"
+
+  def test_takeover_while_booting(self):
+    c = self.handed_back()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert c.ml.owner(c.owned) == "takingOver"
+
+  def test_switch_chime(self):
+    chime = SwitchChime()
+    owners = ["stock", "takingOver", "takingOver", "openpilot", "openpilot", "handingBack", "radarBooting", "stock", "stock"]
+    assert [chime.update(o) for o in owners] == [False, False, False, True, False, False, False, True, False]
+    assert not SwitchChime().update("openpilot")  # starting up as it was, not a switch
 
   def test_other_brands(self):
     ml = MazdaLong(car.CarParams(brand="toyota", openpilotLongitudinalControl=True))
