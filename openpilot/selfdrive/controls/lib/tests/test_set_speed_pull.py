@@ -4,7 +4,7 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import PULL_OPEN_ROAD_TIME, SetSpeedPull, stock_cruise_accel
+from openpilot.selfdrive.controls.lib.accel_boost import PULL_OPEN_ROAD_TIME, SetSpeedPull, stock_cruise_accel, stock_overspeed_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 
@@ -69,3 +69,13 @@ class TestSetSpeedPull:
   def test_never_lowers_the_model(self):
     pull = SetSpeedPull()
     assert run(pull, 5., 1.2, 30 * CV.MPH_TO_MS, 55 * CV.MPH_TO_MS) == 1.2
+
+  def test_glide_over_the_set_speed(self):
+    mph = CV.MPH_TO_MS
+    vc = 45 * mph
+    assert SetSpeedPull.glide(-0.5, 46.5 * mph, vc) == stock_overspeed_accel(46.5 * mph, vc)  # 1.5 mph over: -0.10
+    assert abs(SetSpeedPull.glide(-0.5, 46.5 * mph, vc) + 0.10) < 1e-6
+    assert abs(SetSpeedPull.glide(-0.5, 49 * mph, vc) + 0.34) < 1e-6
+    assert SetSpeedPull.glide(-0.5, 55 * mph, vc) == -0.5  # far over: slows like stock and upstream
+    assert SetSpeedPull.glide(-0.05, 50 * mph, vc) == -0.05  # never harder than cruise itself asks
+    assert SetSpeedPull.glide(0.3, 40 * mph, vc) == 0.3  # under the set speed: untouched

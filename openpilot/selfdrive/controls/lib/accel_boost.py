@@ -60,6 +60,18 @@ PULL_OPEN_ROAD_TIME = 1.  # s the road must look open before the pull starts
 PULL_JERK = 1.  # m/s^3, how fast the pull builds up; it drops at once
 
 
+# Over the set speed, e.g. on a descent, the stock MRCC lets the car glide 2 to 3 mph over before it slows it, and
+# slows it the more the further over: its median ACCEL_CMD by how far over the set speed (same drives). Upstream
+# cruise asks for its -0.5 floor from about 1 mph over, so it brakes on every descent
+GLIDE_OVER_BP = [x * CV.MPH_TO_MS for x in (0.5, 1.5, 2.5, 4., 6.5)]
+GLIDE_OVER_V = [-0.01, -0.10, -0.17, -0.34, -0.50]
+
+
+def stock_overspeed_accel(v_ego: float, v_cruise: float) -> float:
+  """What the stock MRCC asks for this far over the set speed"""
+  return float(np.interp(v_ego - v_cruise, GLIDE_OVER_BP, GLIDE_OVER_V))
+
+
 def stock_cruise_accel(v_ego: float, v_cruise: float) -> float:
   """What the stock MRCC asks for this far under the set speed, at this speed"""
   gap = v_cruise - v_ego
@@ -77,6 +89,11 @@ class SetSpeedPull:
   def reset(self):
     self.pull = 0.0
     self.open_time = 0.0
+
+  @staticmethod
+  def glide(a_cruise, v_ego, v_cruise):
+    """The cruise request over the set speed, no harder than the stock MRCC's"""
+    return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise)) if v_ego > v_cruise else a_cruise
 
   def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, model):
     times = np.array(model.velocity.t)
