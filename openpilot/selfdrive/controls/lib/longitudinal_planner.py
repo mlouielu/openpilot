@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.mazda_long import MazdaFollowBars, follow_time
+from openpilot.selfdrive.car.mazda_long import STOP_DISTANCE_M, MazdaFollowBars, follow_time
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -89,14 +89,16 @@ class LongitudinalPlanner:
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
-    # the Mazda follows its stock distance bars
-    t_follow = follow_time(bars) if (bars := self.mazda_follow.bars()) is not None else None
+    # the Mazda follows its stock distance bars, and stops nearer like the stock radar
+    bars = self.mazda_follow.bars()
+    t_follow = follow_time(bars) if bars is not None else None
+    stop_distance = STOP_DISTANCE_M if bars is not None else None
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality, t_follow=t_follow)
+      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality, t_follow=t_follow, stop_distance=stop_distance)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow)
+      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow, stop_distance=stop_distance)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

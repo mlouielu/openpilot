@@ -19,6 +19,7 @@ RADAR_BOOT_TIMEOUT_S = 60.
 # following time per distance bar, the stock radar's: its gaps when following, ~50/40/30/25 m at 80 km/h
 FOLLOW_TIMES_S = {4: 2.2, 3: 1.8, 2: 1.4, 1: 1.1}
 DEFAULT_BARS = 4
+STOP_DISTANCE_M = 4.0  # behind a stopped lead, like the stock radar's 2-4 m
 
 
 def follow_time(bars: int) -> float:
