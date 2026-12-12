@@ -4,8 +4,21 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
+
+
+# the Mazda's longitudinalSource under the bars while openpilot controls its speed: what set the acceleration
+SOURCE_COLORS = {
+  'model': (255, 255, 255),
+  'pull': (51, 204, 102),  # the set speed lifted the model's request
+  'cruise': (170, 170, 170),
+  'glide': (80, 160, 255),  # cruise softened over the set speed
+  'lead': (255, 170, 40),
+}
+SOURCE_FONT_SIZE = 20
+SOURCE_Y = 205
 
 
 class LongIndicator(Widget):
@@ -58,6 +71,19 @@ class LongIndicator(Widget):
         continue
       lit = f.update(self._has_lead if i == 0 else i <= bars)
       self._draw_centered(txt, rect, y, (0.35 + (lit_alpha - 0.35) * lit) * icons_alpha)
+
+    if switchable and str(stock_acc.owner) == 'openpilot' and ui_state.received_since_started('longitudinalSource'):
+      self._draw_source(rect, str(ui_state.sm['longitudinalSource'].source), icons_alpha * (1. - disengaged))
+
+  @staticmethod
+  def _draw_source(rect: rl.Rectangle, source: str, alpha: float) -> None:
+    if alpha < 0.01:
+      return
+    font = gui_app.font(FontWeight.SEMI_BOLD)
+    size = measure_text_cached(font, source, SOURCE_FONT_SIZE)
+    pos = rl.Vector2(rect.x + (rect.width - size.x) / 2, rect.y + SOURCE_Y - size.y / 2)
+    r, g, b = SOURCE_COLORS.get(source, SOURCE_COLORS['model'])
+    rl.draw_text_ex(font, source, pos, SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
   @staticmethod
   def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
