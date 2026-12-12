@@ -420,11 +420,86 @@ class OutputSmoother:
     return self.a
 
 
+# Set speed lowered, the Mazda's. Over the set speed cruise glides like the stock MRCC on a descent; but over it
+# because the driver just lowered it (SET-, pressed twice for an exit or a light ahead) they want to slow now:
+# for a while, or until within a mph of it, cruise slows as upstream's does (up to -0.5) instead
+SET_LOWERED_TIME = 10.  # s
+SET_LOWERED_DONE = 1. * CV.MPH_TO_MS
+SET_LOWERED_STEP = 0.5 / 3.6  # m/s, a lower set speed than this counts
+
+
+class SetSpeedLowered:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.prev = None
+    self.left = 0.
+
+  def update(self, v_cruise, v_ego):
+    """Whether the driver lowered the set speed and the car is still slowing to it"""
+    if self.prev is not None and v_cruise < self.prev - SET_LOWERED_STEP:
+      self.left = SET_LOWERED_TIME
+    self.prev = v_cruise
+    if v_ego < v_cruise + SET_LOWERED_DONE:
+      self.left = 0.
+    self.left = max(self.left - self.dt, 0.)
+    return self.left > 0.
+
+
+# Curve limit, the Mazda's. Upstream slows for a curve only once the model's path within 6 s reaches 2.8 m/s^2
+# sideways at the model's own planned speeds, by -0.5. Along the model's path within CURVE_HORIZON, the speed each
+# bend allows at CURVE_LAT_ACCEL sideways, and the steady slowdown that gets there by then, cap the request: a ramp's
+# bend ahead is slowed for well before it, not in it. Only once the model's path follows the ramp (in its lane)
+CURVE_HORIZON = 8.  # s
+CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [2.0, 2.6]  # m/s: m/s^2 sideways allowed, more at highway speed
+CURVE_MIN_DIST = 10.  # m
+CURVE_MARGIN = 0.5  # m/s under the speed now before a bend counts
+CURVE_FLOOR = -1.5  # m/s^2
+CURVE_RATE_DOWN, CURVE_RATE_UP = 0.8, 0.5  # m/s^3
+CURVE_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
+
+
+def curve_accel(v_ego, model):
+  """m/s^2 to slow for the bends on the model's path, None for none"""
+  rate = getattr(model, 'orientationRate', None)
+  times, speeds, dists = np.array(model.velocity.t), np.array(model.velocity.x), np.array(model.position.x)
+  if rate is None or not len(times) or not (len(rate.z) == len(speeds) == len(dists) == len(times)):
+    return None
+  near = (times <= CURVE_HORIZON) & (times > 0.)
+  curvature = np.abs(np.array(rate.z)[near]) / np.maximum(speeds[near], 3.)
+  v_ok = np.sqrt(float(np.interp(v_ego, CURVE_LAT_BP, CURVE_LAT_V)) / np.maximum(curvature, 1e-4))
+  slow = v_ok < v_ego - CURVE_MARGIN
+  if not slow.any():
+    return None
+  need = (v_ok[slow] ** 2 - v_ego ** 2) / (2 * np.maximum(dists[near][slow], CURVE_MIN_DIST))
+  return max(float(np.min(need)), CURVE_FLOOR)
+
+
+class CurveLimit:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.cap = None
+
+  def reset(self):
+    self.cap = None
+
+  def update(self, v_ego, model, a_now):
+    """The cap on the request, None for none. a_now: the request it starts from"""
+    target = curve_accel(v_ego, model)
+    if target is not None:
+      start = min(a_now, CURVE_RELEASE) if self.cap is None else self.cap
+      self.cap = float(np.clip(target, start - CURVE_RATE_DOWN * self.dt, start + CURVE_RATE_UP * self.dt))
+    elif self.cap is not None:
+      self.cap += CURVE_RATE_UP * self.dt
+      if self.cap >= CURVE_RELEASE:
+        self.cap = None
+    return self.cap
+
+
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
-                        glided_accel: float) -> str:
-  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, 3 the closing glide"""
-  if chosen == 3:
-    return "closing"
+                        glided_accel: float, caps: tuple[str, ...] = ("closing",)) -> str:
+  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, then caps"""
+  if chosen >= 3:
+    return caps[chosen - 3]
   if chosen == 0:
     return "lead" if mpc_lead else "cruise"
   if chosen == 1:
