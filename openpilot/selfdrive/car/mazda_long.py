@@ -9,7 +9,9 @@ MAZDA_CRZ_BTNS = 157  # 0x9d
 MAZDA_CRZ_CTRL = 540  # 0x21c
 TAKEOVER_HOLD_S = 2.0
 POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
-PENDING_TIMEOUT_S = 60.  # asked to take over while moving: wait this long for a stop
+PENDING_TIMEOUT_S = 60.  # asked to take over: wait this long for stock cruise to be cancelled
+# a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
+MOVING_TAKEOVER_MAX_KPH = 130.
 
 # following time per stock distance bar
 FOLLOW_TIMES_S = {4: 3.0, 3: 2.55, 2: 2.25, 1: 2.0}

@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
-from openpilot.selfdrive.car.mazda_long import MazdaLong
+from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong
 
 REPLAY = "REPLAY" in os.environ
 
@@ -216,6 +216,7 @@ class Car:
     # the stock radar keeps the bus until a held distance+ asks for openpilot longitudinal
     if self.mazda_long.enabled:
       self.CI.CC.radar_release_requested = not self.mazda_long.want_openpilot
+      self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
       lead = self.sm['radarState'].leadOne
       fresh = self.sm.alive['radarState'] and lead.present and CS.vEgo > 1.
