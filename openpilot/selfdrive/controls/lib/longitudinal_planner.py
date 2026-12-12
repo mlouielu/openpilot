@@ -7,8 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CutInSoftening, \
-  GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedPull, longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CurveLimit, \
+  CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -52,6 +52,8 @@ class LongitudinalPlanner:
     self.cut_in = CutInSoftening() if mazda_long else None
     self.lead_smoothing = LeadSmoothing() if mazda_long else None
     self.closing_glide = ClosingGlide() if mazda_long else None
+    self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
+    self.set_lowered = SetSpeedLowered()  # and slows at once when the driver lowers the set speed
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
     self.grade = GradeEstimate()  # uphill, the set-speed pull and blend ask for no more than its stock MRCC
@@ -101,6 +103,7 @@ class LongitudinalPlanner:
         self.lead_smoothing.reset()
       if self.closing_glide is not None:
         self.closing_glide.reset()
+        self.curve_limit.reset()
       if self.smoother is not None:
         self.smoother.reset(self.output_a_target)
         self.catch_up.reset()
@@ -158,8 +161,9 @@ class LongitudinalPlanner:
       lead_near = lead.present and lead.dRel < CATCHUP_LEAD_GAP * v_ego
       weight = (self.set_speed_blend if self.blended else self.set_speed_pull).w  # last cycle's: no slowdown
       catch_up = self.catch_up.update(v_ego, v_cruise, weight >= 0.5 and not lead_near and not sm['controlsState'].forceDecel)
-      if not sm['controlsState'].forceDecel:
-        # the Mazda glides over the set speed like its stock MRCC, on a descent
+      set_lowered = self.set_lowered.update(v_cruise, v_ego)
+      if not sm['controlsState'].forceDecel and not set_lowered:
+        # the Mazda glides over the set speed like its stock MRCC, on a descent, unless the driver just lowered it
         self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise, grade)
     a_cruise = self.a_cruise + catch_up  # the planner's state stays without the catch-up
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
@@ -183,14 +187,22 @@ class LongitudinalPlanner:
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+    caps: list[str] = []
     if self.closing_glide is not None:
       cap = self.closing_glide.update(v_ego, sm['radarState'].leadOne, t_follow if t_follow is not None else follow_time(4), a_prev)
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.lead0, False))
+        caps.append("closing")
+    if self.curve_limit is not None:
+      cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev)
+      if cap is not None:
+        candidates.append((cap, LongitudinalPlanSource.e2e, False))
+        caps.append("curve")
 
     chosen = min(range(len(candidates)), key=lambda i: candidates[i][0])
     mpc_lead = candidates[0][1] in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
-    self.long_source = (longitudinal_source(chosen, mpc_lead, output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, a_cruise),
+    self.long_source = (longitudinal_source(chosen, mpc_lead, output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, a_cruise,
+                                            tuple(caps)),
                         output_a_target_unpulled, output_a_target_e2e, a_cruise_unglided, a_cruise, output_a_target_mpc)
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
