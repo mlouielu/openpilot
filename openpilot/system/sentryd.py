@@ -1,37 +1,57 @@
 #!/usr/bin/env python3
 """Sentry mode: record a short clip when someone moves the parked car.
 
-Once the engine has been off for ARM_DELAY_S, the accelerometer is checked at 10 Hz. Sustained motion sets
-SentryRecording for CLIP_S, which keeps camerad, encoderd, loggerd and micd running like police recording does.
+Once the engine has been off for the arming delay, the accelerometer is checked at 10 Hz. Sustained motion sets
+SentryRecording for the clip length, which keeps camerad, encoderd, loggerd and micd running like police recording does.
 The cameras are off until then, so a clip starts a second or two after the motion did.
 
 Motion detection is ported from StarPilot's sentry_mode/policy.py (MIT): a change in the acceleration magnitude
-above SENSITIVITY between samples is one trigger, and WARNING_COUNT triggers within WINDOW_S is an event.
+above the sensitivity between samples is one trigger, and WARNING_COUNT triggers within WINDOW_S is an event.
 """
 import datetime
 import math
 import time
 from collections import deque
+from dataclasses import dataclass
 
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 
 DT = 0.1
-ARM_DELAY_S = 90.
 MAX_SAMPLE_AGE_S = 0.5
-SENSITIVITY = 0.04  # m/s^2
 WARNING_COUNT = 10
 WINDOW_S = 60.
-CLIP_S = 30.
 BOOKMARK_AFTER_S = 5.  # loggerd is up by then
 COOLDOWN_S = 10.  # the device settles after the cameras and fan stop
-MAX_CLIPS_PER_HOUR = 10
 MAX_EVENTS = 100
+
+# the settings page's choices, its params hold the index
+CLIP_LENGTHS_S = (15., 30., 60.)
+SENSITIVITIES = (0.08, 0.04, 0.02)  # low, medium, high; m/s^2
+ARM_DELAYS_S = (30., 90., 180., 300.)
+CLIPS_PER_HOUR = (5, 10, 20)
+
+
+@dataclass(frozen=True)
+class SentrySettings:
+  clip_s: float = CLIP_LENGTHS_S[1]
+  sensitivity: float = SENSITIVITIES[1]
+  arm_delay_s: float = ARM_DELAYS_S[1]
+  clips_per_hour: int = CLIPS_PER_HOUR[1]
+
+  @staticmethod
+  def from_params(params: Params) -> 'SentrySettings':
+    def choice(key: str, options: tuple):
+      idx = params.get(key, return_default=True) or 0
+      return options[min(max(idx, 0), len(options) - 1)]
+    return SentrySettings(choice("SentryClipLength", CLIP_LENGTHS_S), choice("SentrySensitivity", SENSITIVITIES),
+                          choice("SentryArmDelay", ARM_DELAYS_S), choice("SentryClipsPerHour", CLIPS_PER_HOUR))
 
 
 class MotionDetector:
-  def __init__(self):
+  def __init__(self, sensitivity: float = SENSITIVITIES[1]):
+    self.sensitivity = sensitivity
     self.reset()
 
   def reset(self) -> None:
@@ -42,7 +62,7 @@ class MotionDetector:
     """True when the motion adds up to an event"""
     magnitude = math.hypot(*accel)
     prev, self._prev_magnitude = self._prev_magnitude, magnitude
-    if prev is None or abs(magnitude - prev) <= SENSITIVITY:
+    if prev is None or abs(magnitude - prev) <= self.sensitivity:
       return False
 
     self._triggers.append(t)
@@ -55,12 +75,17 @@ class MotionDetector:
 
 
 class Sentry:
-  def __init__(self):
-    self.motion = MotionDetector()
+  def __init__(self, settings: SentrySettings | None = None):
+    self.settings = settings or SentrySettings()
+    self.motion = MotionDetector(self.settings.sensitivity)
     self.armed_since: float | None = None
     self.recording_until: float | None = None
     self.quiet_until = 0.
     self.clip_starts: deque[float] = deque()
+
+  def set_settings(self, settings: SentrySettings) -> None:
+    self.settings = settings
+    self.motion.sensitivity = settings.sensitivity
 
   @property
   def recording(self) -> bool:
@@ -78,7 +103,7 @@ class Sentry:
       return False
     if self.armed_since is None:
       self.armed_since = t
-    if t - self.armed_since < ARM_DELAY_S or self.recording or t < self.quiet_until:
+    if t - self.armed_since < self.settings.arm_delay_s or self.recording or t < self.quiet_until:
       self.motion.reset()
       return False
 
@@ -86,10 +111,10 @@ class Sentry:
       return False
     while self.clip_starts and t - self.clip_starts[0] > 3600.:
       self.clip_starts.popleft()
-    if len(self.clip_starts) >= MAX_CLIPS_PER_HOUR:
+    if len(self.clip_starts) >= self.settings.clips_per_hour:
       return False
     self.clip_starts.append(t)
-    self.recording_until = t + CLIP_S
+    self.recording_until = t + self.settings.clip_s
     return True
 
 
@@ -103,10 +128,15 @@ def main():
   clip_t: float | None = None
   clip_time = 0
   bookmarked = False
+  settings_t = 0.
 
   while True:
     sm.update(0)
     t = time.monotonic()
+
+    if t - settings_t > 1.:
+      settings_t = t
+      sentry.set_settings(SentrySettings.from_params(params))
 
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'])
     parked = params.get_bool("SentryMode") and not ignition and not sm['deviceState'].started and \

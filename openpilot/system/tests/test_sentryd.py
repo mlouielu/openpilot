@@ -1,5 +1,7 @@
-from openpilot.system.sentryd import Sentry, MotionDetector, ARM_DELAY_S, CLIP_S, COOLDOWN_S, DT, MAX_CLIPS_PER_HOUR, SENSITIVITY, \
-                                     WARNING_COUNT, WINDOW_S
+from openpilot.system.sentryd import Sentry, SentrySettings, MotionDetector, COOLDOWN_S, DT, WARNING_COUNT, WINDOW_S
+
+DEFAULTS = SentrySettings()
+ARM_DELAY_S, CLIP_S, SENSITIVITY = DEFAULTS.arm_delay_s, DEFAULTS.clip_s, DEFAULTS.sensitivity
 
 STILL = (0., 0., 9.81)
 
@@ -17,9 +19,9 @@ def run(sentry: Sentry, t: float, seconds: float, parked: bool = True, moving: b
   return t, clips
 
 
-def armed_sentry() -> tuple[Sentry, float]:
-  sentry = Sentry()
-  t, _ = run(sentry, 0., ARM_DELAY_S + 1.)
+def armed_sentry(settings: SentrySettings = DEFAULTS) -> tuple[Sentry, float]:
+  sentry = Sentry(settings)
+  t, _ = run(sentry, 0., settings.arm_delay_s + 1.)
   return sentry, t
 
 
@@ -65,7 +67,7 @@ class TestSentry:
   def test_clips_per_hour_are_capped(self):
     sentry, t = armed_sentry()
     t, clips = run(sentry, t, 3600. - ARM_DELAY_S - 10., moving=True)
-    assert clips == MAX_CLIPS_PER_HOUR
+    assert clips == DEFAULTS.clips_per_hour
 
   def test_engine_on_disarms(self):
     sentry, t = armed_sentry()
@@ -77,4 +79,17 @@ class TestSentry:
     sentry, t = armed_sentry()
     sentry.update(t + DT, True, None)
     t, clips = run(sentry, t + DT, 5., moving=True)
+    assert clips == 0
+
+  def test_settings(self):
+    settings = SentrySettings(clip_s=15., sensitivity=SENSITIVITY * 1.5, arm_delay_s=30., clips_per_hour=5)
+    sentry, t = armed_sentry(settings)
+    t, clips = run(sentry, t, 5., moving=True)
+    assert clips == 1
+    t, _ = run(sentry, t, 15.)
+    assert not sentry.recording
+
+  def test_low_sensitivity_ignores_small_motion(self):
+    sentry, t = armed_sentry(SentrySettings(sensitivity=SENSITIVITY * 3))
+    t, clips = run(sentry, t, 30., moving=True)
     assert clips == 0
