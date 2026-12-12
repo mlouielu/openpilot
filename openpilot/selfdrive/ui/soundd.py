@@ -10,6 +10,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.car.mazda_long import SwitchChime
 
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
@@ -63,6 +64,9 @@ critical_max_sounds = {
   AudibleAlert.warningImmediateUser: DM_CRITICAL_MAX,
 }
 
+SWITCH_CHIME_WAIT_S = 3.  # how long the chime may wait for another sound to finish
+
+
 def check_selfdrive_timeout_alert(sm):
   ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
 
@@ -87,6 +91,10 @@ class Soundd:
 
     self.selfdrive_timeout_alert = False
     self.pending_stop = False
+
+    # the Mazda: a chime once a switch between its stock ACC and openpilot is done, after any alert sound playing
+    self.switch_chime = SwitchChime()
+    self.switch_chime_until: float | None = None
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -167,6 +175,17 @@ class Soundd:
       self.update_alert(AudibleAlert.none)
       self.selfdrive_timeout_alert = False
 
+  def update_switch_chime(self, sm):
+    now = time.monotonic()
+    if sm.updated['stockAcc'] and self.switch_chime.update(str(sm['stockAcc'].owner)):
+      self.switch_chime_until = now + SWITCH_CHIME_WAIT_S
+    if self.switch_chime_until is not None:
+      if now > self.switch_chime_until:
+        self.switch_chime_until = None
+      elif self.current_alert == AudibleAlert.none:
+        self.update_alert(AudibleAlert.preAlert)
+        self.switch_chime_until = None
+
   def calculate_volume(self, weighted_db):
     volume = ((weighted_db - AMBIENT_DB) / DB_SCALE) * (MAX_VOLUME - MIN_VOLUME) + MIN_VOLUME
     return math.pow(VOLUME_BASE, (np.clip(volume, MIN_VOLUME, MAX_VOLUME) - 1))
@@ -183,7 +202,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'stockAcc'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -199,6 +218,7 @@ class Soundd:
             self.current_volume = self.calculate_volume(float(self.spl_filter_weighted.x))
 
         self.get_audible_alert(sm)
+        self.update_switch_chime(sm)
 
         if self.current_alert in critical_max_sounds:
           elapsed = time.monotonic() - self.ramp_start_time
