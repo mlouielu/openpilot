@@ -7,7 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedBlend, SetSpeedPull, longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, SetSpeedBlend, SetSpeedPull, \
+  longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -46,6 +47,10 @@ class LongitudinalPlanner:
     self.set_speed_blend = SetSpeedBlend()
     self.mazda_blended = MazdaBlended(CP, Params())
     self.blended = False
+    # and its leads: braking softened for a cut-in with time to spare, a glide for one it's closing in on at highway speed
+    mazda_long = self.set_speed_pull is not None
+    self.cut_in = CutInSoftening() if mazda_long else None
+    self.closing_glide = ClosingGlide() if mazda_long else None
     self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
@@ -86,6 +91,10 @@ class LongitudinalPlanner:
       if self.set_speed_pull is not None:
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
+      if self.cut_in is not None:
+        self.cut_in.reset()
+      if self.closing_glide is not None:
+        self.closing_glide.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -120,6 +129,9 @@ class LongitudinalPlanner:
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
+    if self.cut_in is not None:
+      mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
+      output_a_target_mpc = self.cut_in.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
@@ -151,6 +163,10 @@ class LongitudinalPlanner:
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+    if self.closing_glide is not None:
+      cap = self.closing_glide.update(v_ego, sm['radarState'].leadOne, t_follow if t_follow is not None else follow_time(4), a_prev)
+      if cap is not None:
+        candidates.append((cap, LongitudinalPlanSource.lead0, False))
 
     chosen = min(range(len(candidates)), key=lambda i: candidates[i][0])
     mpc_lead = candidates[0][1] in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
