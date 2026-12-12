@@ -7,6 +7,7 @@ from openpilot.system.ui.widgets.label import gui_label
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
 from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.police_rec import fit_font_size
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PARAM_POLL_S = 1.
@@ -69,7 +70,7 @@ class SentryPill(Widget):
   def _render(self, _):
     r = self.rect
     text, filled = self._label()
-    font_size = int(r.height * 0.46)
+    font_size = fit_font_size(text, r.width - 20, int(r.height * 0.46))
     if filled:
       rl.draw_rectangle_rounded(r, 1.0, 16, SENTRY_AMBER)
       color = rl.BLACK
