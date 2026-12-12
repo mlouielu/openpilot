@@ -9,7 +9,8 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 
-# the Mazda's longitudinalSource under the bars while openpilot controls its speed: what set the acceleration
+# debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
+# what set the acceleration
 SOURCE_COLORS = {
   'model': (255, 255, 255),
   'pull': (51, 204, 102),  # the set speed lifted the model's request
@@ -17,8 +18,28 @@ SOURCE_COLORS = {
   'glide': (80, 160, 255),  # cruise softened over the set speed
   'lead': (255, 170, 40),
 }
-SOURCE_FONT_SIZE = 20
-SOURCE_Y = 205
+SOURCE_FONT_SIZE = 28
+SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confidence ball
+SOURCE_TOP = 12
+SOURCE_PAD = 6
+
+
+def draw_long_source(rect: rl.Rectangle) -> None:
+  """The source label for the camera view in rect"""
+  stock_acc = ui_state.sm['stockAcc']
+  if not (ui_state.started and stock_acc.followBars > 0 and str(stock_acc.owner) == 'openpilot' and
+          ui_state.received_since_started('longitudinalSource')):
+    return
+  source = str(ui_state.sm['longitudinalSource'].source)
+  font = gui_app.font(FontWeight.SEMI_BOLD)
+  size = measure_text_cached(font, source, SOURCE_FONT_SIZE)
+  x = rect.x + rect.width - SOURCE_RIGHT - size.x
+  y = rect.y + SOURCE_TOP
+  alpha = 1.0 if ui_state.status != UIStatus.DISENGAGED else 0.5
+  rl.draw_rectangle_rounded(rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD),
+                            0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+  r, g, b = SOURCE_COLORS.get(source, SOURCE_COLORS['model'])
+  rl.draw_text_ex(font, source, rl.Vector2(x, y), SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
 
 class LongIndicator(Widget):
@@ -72,18 +93,6 @@ class LongIndicator(Widget):
       lit = f.update(self._has_lead if i == 0 else i <= bars)
       self._draw_centered(txt, rect, y, (0.35 + (lit_alpha - 0.35) * lit) * icons_alpha)
 
-    if switchable and str(stock_acc.owner) == 'openpilot' and ui_state.received_since_started('longitudinalSource'):
-      self._draw_source(rect, str(ui_state.sm['longitudinalSource'].source), icons_alpha * (1. - disengaged))
-
-  @staticmethod
-  def _draw_source(rect: rl.Rectangle, source: str, alpha: float) -> None:
-    if alpha < 0.01:
-      return
-    font = gui_app.font(FontWeight.SEMI_BOLD)
-    size = measure_text_cached(font, source, SOURCE_FONT_SIZE)
-    pos = rl.Vector2(rect.x + (rect.width - size.x) / 2, rect.y + SOURCE_Y - size.y / 2)
-    r, g, b = SOURCE_COLORS.get(source, SOURCE_COLORS['model'])
-    rl.draw_text_ex(font, source, pos, SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
   @staticmethod
   def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
