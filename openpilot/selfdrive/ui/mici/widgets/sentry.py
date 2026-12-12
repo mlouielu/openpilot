@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 
 PARAM_POLL_S = 1.
 SENTRY_AMBER = rl.Color(255, 170, 0, 255)
+IDLE_GRAY = rl.Color(255, 255, 255, 40)
 
 
 class SentryEventsDialog(NavScroller):
@@ -27,11 +28,13 @@ class SentryEventsDialog(NavScroller):
 
 
 class SentryPill(Widget):
-  """New sentry clips since the list was last opened. Tap to see them"""
-  def __init__(self, size: tuple[int, int] = (124, 52)):
+  """What sentryd is doing (SentryState), or the new clips since the list was last opened. Tap to see the clips"""
+  def __init__(self, size: tuple[int, int] = (140, 52)):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, *size))
     self.unseen = 0
+    self.state = "off"
+    self._arms_at: float | None = None
     self._read_t = 0.
     self.set_click_callback(self._open)
 
@@ -45,10 +48,37 @@ class SentryPill(Widget):
     if t - self._read_t > PARAM_POLL_S:
       self._read_t = t
       self.unseen = ui_state.params.get("SentryUnseen", return_default=True) or 0
-    self.set_visible(self.unseen > 0)
+      sentry_state = ui_state.params.get("SentryState") or {}
+      self.state = sentry_state.get("state", "off")
+      self._arms_at = sentry_state.get("arms_at")
+    self.set_visible(self.unseen > 0 or self.state != "off")
+
+  def _label(self) -> tuple[str, bool]:
+    """the text, and whether the pill is filled amber"""
+    if self.state == "recording":
+      return "sentry rec", True
+    if self.unseen > 0:
+      return f"sentry {self.unseen}", True
+    if self.state == "arming" and self._arms_at is not None:
+      left = max(0, int(self._arms_at - time.monotonic()))
+      return (f"sentry {left}s" if left < 60 else f"sentry {left // 60}m"), False
+    if self.state == "no sensor":
+      return "sentry ?", False
+    return "sentry", False
 
   def _render(self, _):
     r = self.rect
-    rl.draw_rectangle_rounded(r, 1.0, 16, SENTRY_AMBER)
-    gui_label(r, f"sentry {self.unseen}", font_size=int(r.height * 0.5), font_weight=FontWeight.BOLD, color=rl.BLACK,
+    text, filled = self._label()
+    font_size = int(r.height * 0.46)
+    if filled:
+      rl.draw_rectangle_rounded(r, 1.0, 16, SENTRY_AMBER)
+      color = rl.BLACK
+    elif self.state == "armed":
+      # watching: outlined, so it reads as on but quiet
+      rl.draw_rectangle_rounded_lines_ex(r, 1.0, 16, 3, SENTRY_AMBER)
+      color = SENTRY_AMBER
+    else:
+      rl.draw_rectangle_rounded(r, 1.0, 16, IDLE_GRAY)
+      color = rl.WHITE
+    gui_label(r, text, font_size=font_size, font_weight=FontWeight.BOLD, color=color,
               alignment=TextAlignment.CENTER, alignment_vertical=TextAlignmentVertical.MIDDLE)
