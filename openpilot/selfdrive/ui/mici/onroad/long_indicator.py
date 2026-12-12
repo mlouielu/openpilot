@@ -12,7 +12,8 @@ class LongIndicator(Widget):
   def __init__(self):
     super().__init__()
     self._icons = [(self._texture('car', 40, 31), 96), (self._texture('distance_1', 33, 8), 123),
-                   (self._texture('distance_2', 40, 9), 138), (self._texture('distance_3', 48, 10), 155)]
+                   (self._texture('distance_2', 40, 9), 138), (self._texture('distance_3', 48, 10), 155),
+                   (self._texture('distance_3', 56, 11), 173)]  # the 4th bar, only on cars with 4 (the Mazda)
     self._lit_filters = [FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps) for _ in self._icons]
     self._alpha_filter = FirstOrderFilter(np.zeros(2), 0.05, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
@@ -31,7 +32,17 @@ class LongIndicator(Widget):
 
   def _render(self, rect: rl.Rectangle) -> None:
     long = ui_state.has_longitudinal_control
-    dial_alpha, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
+    # where the car switches between its stock ACC and openpilot, show the one in control: the dial for stock, the
+    # bars for openpilot, blinking while it switches
+    stock_acc = ui_state.sm['stockAcc']
+    switchable = ui_state.started and stock_acc.followBars > 0
+    blink = 1.
+    if switchable:
+      owner = str(stock_acc.owner)
+      long = owner in ('openpilot', 'takingOver')
+      if owner in ('takingOver', 'handingBack'):
+        blink = 0.3 + 0.7 * (0.5 + 0.5 * np.cos(rl.get_time() * 6.))
+    dial_alpha, icons_alpha = (self._alpha_filter.update(np.array([not long, long]) * self._should_draw) * blink).tolist()
     disengaged = self._status.weight(UIStatus.DISENGAGED)
     dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
     self._draw_centered(self._txt_speed_dial, dial_rect, 120, (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged) * dial_alpha)
@@ -39,8 +50,11 @@ class LongIndicator(Widget):
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
     lit_alpha = 0.9 + (0.63 - 0.9) * disengaged
+    bars = stock_acc.followBars if switchable else personality + 1
     for i, ((txt, y), f) in enumerate(zip(self._icons, self._lit_filters, strict=True)):
-      lit = f.update(self._has_lead if i == 0 else i <= personality + 1)
+      if i == 4 and not switchable:
+        continue
+      lit = f.update(self._has_lead if i == 0 else i <= bars)
       self._draw_centered(txt, rect, y, (0.35 + (lit_alpha - 0.35) * lit) * icons_alpha)
 
   @staticmethod
