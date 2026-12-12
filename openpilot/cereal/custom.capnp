@@ -42,7 +42,21 @@ struct MazdaFuel @0xda96579883444c35 {
   peekCount @2 :UInt32;  # double presses of distance+ at 4 bars, which ask the UI to show the mpg for a few seconds
 }
 
-struct CustomReserved4 @0x80ae746ee2596b11 {
+struct LongitudinalSource @0x80ae746ee2596b11 {
+  source @0 :Source;  # which request set the planner's acceleration, and how
+  modelAccel @1 :Float32;  # m/s^2, the model's request after the personality boost, before the set-speed pull
+  pulledAccel @2 :Float32;  # the model's request after the set-speed pull
+  cruiseAccel @3 :Float32;  # cruise's request before the glide
+  glidedAccel @4 :Float32;  # cruise's request after the glide
+  mpcAccel @5 :Float32;  # the following-distance MPC's request
+
+  enum Source {
+    model @0;
+    pull @1;  # the model's request, raised by the set speed
+    cruise @2;
+    glide @3;  # cruise's request, softened over the set speed
+    lead @4;  # the following-distance MPC, for a lead
+  }
 }
 
 struct CustomReserved5 @0xa5cd762cd951a455 {

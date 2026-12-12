@@ -2658,7 +2658,7 @@ struct Event {
     stockAcc @108 :Custom.StockAcc;
     customReserved2 @109 :Custom.CustomReserved2;
     mazdaFuel @110 :Custom.MazdaFuel;
-    customReserved4 @111 :Custom.CustomReserved4;
+    longitudinalSource @111 :Custom.LongitudinalSource;
     customReserved5 @112 :Custom.CustomReserved5;
     customReserved6 @113 :Custom.CustomReserved6;
     customReserved7 @114 :Custom.CustomReserved7;
