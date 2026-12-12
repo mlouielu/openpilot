@@ -21,6 +21,15 @@ struct StockAcc @0xaedffd8f31e7b55d {
   accelCmd @2 :Float32;  # m/s^2, what stock ACC is asking for
   leadDetected @3 :Bool;  # stock ACC sees a car ahead
   leadDistanceBars @4 :UInt8;  # how close it is: 0 none, 1 farthest to 5 nearest
+  owner @5 :Owner;  # who controls speed on a car that switches between stock ACC and openpilot longitudinal
+  followBars @6 :UInt8;  # openpilot longitudinal's distance bars there, 1 to 4
+
+  enum Owner {
+    stock @0;
+    takingOver @1;  # asked for openpilot, waiting for a stop with stock cruise off
+    openpilot @2;  # the stock radar is silenced: openpilot controls speed and the radar's AEB is off
+    handingBack @3;
+  }
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {
