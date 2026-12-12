@@ -7,9 +7,13 @@ The cameras are off until then, so a clip starts a second or two after the motio
 
 Motion detection is ported from StarPilot's sentry_mode/policy.py (MIT): a change in the acceleration magnitude
 above the sensitivity between samples is one trigger, and WARNING_COUNT triggers within WINDOW_S is an event.
+
+It also keeps SentryPowerLog: the car voltage, the comma's energy budget and its draw every hour and when the comma
+shuts itself down. Nothing else records them with the engine off, and the params survive the shutdown.
 """
 import datetime
 import math
+import signal
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -25,6 +29,8 @@ WINDOW_S = 60.
 BOOKMARK_AFTER_S = 5.  # loggerd is up by then
 COOLDOWN_S = 10.  # the device settles after the cameras and fan stop
 MAX_EVENTS = 100
+POWER_LOG_INTERVAL_S = 3600.
+POWER_LOG_LEN = 48
 
 # the settings page's choices, its params hold the index
 CLIP_LENGTHS_S = (15., 30., 60.)
@@ -118,10 +124,16 @@ class Sentry:
     return True
 
 
+def power_sample(wall_time: int, voltage_mV: int, budget_uWh: int, draw_W: float, ignition: bool, shutdown: bool = False) -> dict:
+  """One SentryPowerLog entry: car voltage, the comma's energy budget left on the car battery and its draw"""
+  return {"time": wall_time, "voltage": round(voltage_mV / 1e3, 2), "budget_wh": round(budget_uWh / 1e6, 1),
+          "draw_w": round(draw_W, 2), "ignition": ignition, "shutdown": shutdown}
+
+
 def main():
   params = Params()
   pm = messaging.PubMaster(['userBookmark'])
-  sm = messaging.SubMaster(['accelerometer', 'deviceState', 'pandaStates'])
+  sm = messaging.SubMaster(['accelerometer', 'deviceState', 'pandaStates', 'peripheralState'])
   rk = Ratekeeper(1. / DT, print_delay_threshold=None)
   sentry = Sentry()
   accel_t = 0.
@@ -129,16 +141,42 @@ def main():
   clip_time = 0
   bookmarked = False
   settings_t = 0.
+  power_log_t: float | None = None
+  shutdown_logged = False
+  ignition = False
+
+  def log_power(shutdown: bool) -> None:
+    nonlocal power_log_t, shutdown_logged
+    if not (sm.seen['deviceState'] and sm.seen['peripheralState']):
+      return
+    power_log_t, shutdown_logged = time.monotonic(), shutdown
+    ds = sm['deviceState']
+    sample = power_sample(int(datetime.datetime.now().timestamp()), sm['peripheralState'].voltage,
+                          ds.carBatteryCapacityUwh, ds.powerDrawW, ignition, shutdown)
+    params.put("SentryPowerLog", ((params.get("SentryPowerLog") or []) + [sample])[-POWER_LOG_LEN:], block=True)
+
+  # the manager may stop us before the loop sees DoShutdown
+  def on_stop(signum, frame):
+    if params.get_bool("DoShutdown") and not shutdown_logged:
+      log_power(True)
+    raise KeyboardInterrupt
+  signal.signal(signal.SIGINT, on_stop)
+  signal.signal(signal.SIGTERM, on_stop)
 
   while True:
     sm.update(0)
     t = time.monotonic()
+    ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'])
 
     if t - settings_t > 1.:
       settings_t = t
       sentry.set_settings(SentrySettings.from_params(params))
 
-    ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'])
+      # hourly, and once more when the comma shuts itself down, so the morning after shows how the night went
+      shutdown = params.get_bool("DoShutdown")
+      if power_log_t is None or t - power_log_t >= POWER_LOG_INTERVAL_S or (shutdown and not shutdown_logged):
+        log_power(shutdown)
+
     parked = params.get_bool("SentryMode") and not ignition and not sm['deviceState'].started and \
              not params.get_bool("PoliceRecording")
     if sm.updated['accelerometer']:

@@ -130,6 +130,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SentryClipsPerHour", {PERSISTENT, INT, "1"}},
     {"SentryEvents", {PERSISTENT, JSON}},
     {"SentryMode", {PERSISTENT, BOOL}},
+    {"SentryPowerLog", {PERSISTENT, JSON}},
     {"SentryRecording", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
     {"SentrySensitivity", {PERSISTENT, INT, "1"}},
     {"SentryUnseen", {PERSISTENT, INT, "0"}},

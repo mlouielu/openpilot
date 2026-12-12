@@ -1,4 +1,4 @@
-from openpilot.system.sentryd import Sentry, SentrySettings, MotionDetector, COOLDOWN_S, DT, WARNING_COUNT, WINDOW_S
+from openpilot.system.sentryd import Sentry, SentrySettings, MotionDetector, COOLDOWN_S, DT, WARNING_COUNT, WINDOW_S, power_sample
 
 DEFAULTS = SentrySettings()
 ARM_DELAY_S, CLIP_S, SENSITIVITY = DEFAULTS.arm_delay_s, DEFAULTS.clip_s, DEFAULTS.sensitivity
@@ -93,3 +93,9 @@ class TestSentry:
     sentry, t = armed_sentry(SentrySettings(sensitivity=SENSITIVITY * 3))
     t, clips = run(sentry, t, 30., moving=True)
     assert clips == 0
+
+
+class TestPowerLog:
+  def test_sample_units(self):
+    sample = power_sample(1765500000, 12460, 18_250_000, 2.437, False, shutdown=True)
+    assert sample == {"time": 1765500000, "voltage": 12.46, "budget_wh": 18.2, "draw_w": 2.44, "ignition": False, "shutdown": True}
