@@ -64,8 +64,11 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
-def police_recording(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return params.get_bool("PoliceRecording")
+def recording_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("PoliceRecording") or params.get_bool("SentryRecording")
+
+def sentry(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return not started and params.get_bool("SentryMode")
 
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
@@ -76,16 +79,16 @@ def and_(*fns):
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
 
-  NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], or_(logging, police_recording)),
-  NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], or_(only_onroad, police_recording)),
+  NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], or_(logging, recording_offroad)),
+  NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], or_(only_onroad, recording_offroad)),
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
 
-  NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(or_(driverview, livestream), police_recording), enabled=not WEBCAM),
+  NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(or_(driverview, livestream), recording_offroad), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),
   PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
-  PythonProcess("micd", "openpilot.system.micd", or_(iscar, police_recording)),
+  PythonProcess("micd", "openpilot.system.micd", or_(iscar, recording_offroad)),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
   PythonProcess("policerecd", "openpilot.system.policerecd", always_run),
   PythonProcess("sentryd", "openpilot.system.sentryd", always_run, enabled=not PC),
@@ -95,7 +98,7 @@ procs = [
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
 
-  PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
+  PythonProcess("sensord", "openpilot.system.sensord.sensord", or_(only_onroad, sentry), enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run),
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
