@@ -45,14 +45,13 @@ def lead_distance_level(level: int, gap_s: float) -> int:
 
 
 class MazdaLong:
-  """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot; disengaging
-  only disengages. The distance buttons step the stock 4 bars of following time"""
+  """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot, ending
+  whichever cruise is engaged; disengaging only disengages. The distance buttons step the stock 4 bars of following time"""
   def __init__(self, CP: car.CarParams, bars: int = DEFAULT_BARS):
     self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
     self.bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
     self.want_openpilot = False
     self._requested_ns = 0
-    self._back_after_disengage = False  # held while engaged: hand back once openpilot disengages
     self._pressed: dict[str, int | None] = {"less": None, "more": None}  # when each button went down
     self._hold_done = False
     self._lead_level = 0
@@ -91,9 +90,7 @@ class MazdaLong:
     if self.radar_booting and (self.want_openpilot or can_list[-1][0] - self._boot_ns > RADAR_BOOT_TIMEOUT_S * 1e9):
       self.radar_booting = False
 
-    if self._back_after_disengage and not cc_enabled:
-      self._back_after_disengage = self.want_openpilot = False
-    elif self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
+    if self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
       self.want_openpilot = False  # stock cruise never ended
 
   def _button(self, name: str, pressed: bool, nanos: int, cc_enabled: bool, radar_owned: bool) -> None:
@@ -104,12 +101,9 @@ class MazdaLong:
         self._hold_done = False
     elif pressed and name == "more" and not self._hold_done and nanos - since >= TAKEOVER_HOLD_S * 1e9:
       self._hold_done = True
-      if not self.want_openpilot:
-        self.want_openpilot, self._requested_ns = True, nanos
-      elif cc_enabled:
-        self._back_after_disengage = not self._back_after_disengage  # a second hold while engaged calls it off
-      else:
-        self.want_openpilot = False
+      # the car controller cancels the cruise engaged on the way out, the radar's or openpilot's
+      self.want_openpilot = not self.want_openpilot
+      self._requested_ns = nanos
     elif not pressed and since is not None:
       self._pressed[name] = None
       held_s = (nanos - since) / 1e9
@@ -152,11 +146,17 @@ class MazdaFollowBars:
 
 
 class SwitchChime:
-  """A chime once a switch is done: openpilot holds the radar, or the restarted stock radar takes SET again"""
+  """When to chime: "switched" once openpilot holds the radar or has handed it back, "ready" once the restarted stock
+  radar takes SET again"""
+  SWITCHED = {("takingOver", "openpilot"), ("openpilot", "handingBack"), ("openpilot", "radarBooting")}
+  READY = {("radarBooting", "stock")}
+
   def __init__(self):
     self._owner = ""
 
-  def update(self, owner: str) -> bool:
-    done = (self._owner, owner) in (("takingOver", "openpilot"), ("radarBooting", "stock"))
+  def update(self, owner: str) -> str | None:
+    change = (self._owner, owner)
     self._owner = owner
-    return done
+    if change in self.SWITCHED:
+      return "switched"
+    return "ready" if change in self.READY else None

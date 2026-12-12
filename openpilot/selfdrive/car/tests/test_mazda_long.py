@@ -64,26 +64,15 @@ class TestMazdaLong:
     assert not c.ml.want_openpilot and c.ml.owner(c.owned) == "handingBack"
     assert c.ml.owner(False) == "stock"
 
-  def test_hold_while_engaged_gives_it_back_after_disengaging(self):
+  def test_hold_while_engaged_gives_it_back_at_once(self):
+    # the car controller ends openpilot's cruise before it releases the radar
     c = Car()
     c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
     c.owned = c.enabled = True
-    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
     c.step(seconds=5.)
-    assert c.ml.want_openpilot  # still driving
-    c.enabled = False
-    c.step()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
     assert not c.ml.want_openpilot
-
-  def test_second_hold_while_engaged_calls_the_hand_back_off(self):
-    c = Car()
-    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
-    c.owned = c.enabled = True
-    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
-    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
-    c.enabled = False
-    c.step()
-    assert c.ml.want_openpilot
+    assert c.ml.owner(c.owned) == "handingBack"
 
   def test_second_hold_before_the_stop_calls_it_off(self):
     c = Car()
@@ -195,8 +184,11 @@ class TestMazdaLong:
   def test_switch_chime(self):
     chime = SwitchChime()
     owners = ["stock", "takingOver", "takingOver", "openpilot", "openpilot", "handingBack", "radarBooting", "stock", "stock"]
-    assert [chime.update(o) for o in owners] == [False, False, False, True, False, False, False, True, False]
-    assert not SwitchChime().update("openpilot")  # starting up as it was, not a switch
+    assert [chime.update(o) for o in owners] == [None, None, None, "switched", None, "switched", None, "ready", None]
+    # a hand-back seen straight from openpilot to radarBooting chimes once too
+    chime = SwitchChime()
+    assert [chime.update(o) for o in ["openpilot", "radarBooting", "stock"]] == [None, "switched", "ready"]
+    assert SwitchChime().update("openpilot") is None  # starting up as it was, not a switch
 
   def test_other_brands(self):
     ml = MazdaLong(car.CarParams(brand="toyota", openpilotLongitudinalControl=True))
