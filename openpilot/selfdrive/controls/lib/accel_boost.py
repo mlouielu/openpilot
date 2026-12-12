@@ -43,21 +43,27 @@ class AccelBoost:
 
 
 # Set-speed pull, the Mazda's. The model doesn't know the set speed and often holds well under it on an open road,
-# and the planner takes the lowest of the MPC, cruise and the model. With no lead and no slowdown in the model's plan,
-# its request is raised to what the CX-5's own MRCC asks for that far under the set speed at that speed
-# (59 min of stock MRCC, no lead, no pedals). Every slowdown the model plans stays the model's.
-# the stock MRCC's median ACCEL_CMD by how far under the set speed it is ...
-PULL_GAP_BP = [x * CV.MPH_TO_MS for x in (1.5, 2.5, 4., 6.5, 10., 16., 30.)]
-PULL_GAP_V = [0.29, 0.37, 0.43, 0.53, 0.59, 0.78, 0.93]
+# and the planner takes the lowest of the MPC, cruise and the model. The model's request is blended toward what the
+# CX-5's own MRCC asks for that far under the set speed at that speed (59 min of stock MRCC, no lead, no pedals):
+#   request = model + w * max(stock - model, 0)
+# The weight w moves smoothly instead of switching: it fades out as the model's plan slows, as the model brakes and
+# for a near lead (the MPC follows leads either way), and after a slowdown it comes back only once the road has
+# looked clear for a while. It lets go at once for a stop or hard braking. Every slowdown stays the model's.
+# the stock MRCC's median ACCEL_CMD by how far under the set speed it is, faded to 0 at the set speed ...
+PULL_GAP_BP = [x * CV.MPH_TO_MS for x in (0.3, 1.5, 2.5, 4., 6.5, 10., 16., 30.)]
+PULL_GAP_V = [0.0, 0.29, 0.37, 0.43, 0.53, 0.59, 0.78, 0.93]
 # ... and no more than its p90 at that speed, more than 5 mph under
 PULL_SPEED_BP = [x * CV.MPH_TO_MS for x in (10., 25., 35., 45., 55., 70.)]
 PULL_SPEED_V = [1.46, 1.05, 0.83, 0.64, 0.57, 0.53]
-PULL_MIN_GAP = 1. * CV.MPH_TO_MS  # within this of the set speed, cruise holds it
 PULL_SLOWDOWN_HORIZON = 5.  # s of the model's planned speed
-PULL_SLOWDOWN_MARGIN = 1.  # m/s: a plan dropping more than this is a slowdown, the model's to make
-PULL_MODEL_SLOWING = -0.1  # m/s^2: a model asking for this or less wants to slow
-PULL_OPEN_ROAD_TIME = 1.  # s the road must look open before the pull starts
-PULL_JERK = 1.  # m/s^3, how fast the pull builds up; it drops at once
+PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W = [0.7, 2.0], [1., 0.]  # m/s the plan slows within the horizon
+PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W = [2.5, 4.0], [0., 1.]  # s to the lead
+PULL_BRAKE_BP, PULL_BRAKE_W = [-0.4, -0.15], [0., 1.]  # m/s^2 the model asks for
+PULL_HARD_DROP = 3.  # m/s planned slowdown, or
+PULL_HARD_BRAKE = -0.5  # m/s^2 model request: let go at once
+PULL_W_RISE, PULL_W_FALL = 0.4, 2.0  # how fast the weight may change, per s
+PULL_SLOWDOWN_W = 0.5  # a plan or brake weight under this is a slowdown: the weight rises again only after ...
+PULL_CLEAR_TIME = 1.5  # ... s without one
 
 
 # Over the set speed, e.g. on a descent, the stock MRCC lets the car glide 2 to 3 mph over before it slows it, and
@@ -74,40 +80,48 @@ def stock_overspeed_accel(v_ego: float, v_cruise: float) -> float:
 
 def stock_cruise_accel(v_ego: float, v_cruise: float) -> float:
   """What the stock MRCC asks for this far under the set speed, at this speed"""
-  gap = v_cruise - v_ego
-  if gap < PULL_MIN_GAP:
-    return 0.
-  return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)))
+  return min(float(np.interp(v_cruise - v_ego, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)))
+
+
+def planned_drop(v_ego: float, model) -> float:
+  """m/s the model's plan slows within PULL_SLOWDOWN_HORIZON"""
+  times = np.array(model.velocity.t)
+  speeds = np.array(model.velocity.x)
+  return v_ego - float(np.min(speeds[times <= PULL_SLOWDOWN_HORIZON])) if len(times) and len(times) == len(speeds) else 0.0
 
 
 class SetSpeedPull:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
-    self.pull = 0.0
-    self.open_time = 0.0
+    self.w = 0.0
+    self.clear_time = 0.0
 
   def reset(self):
-    self.pull = 0.0
-    self.open_time = 0.0
+    self.w = 0.0
+    self.clear_time = 0.0
 
   @staticmethod
   def glide(a_cruise, v_ego, v_cruise):
     """The cruise request over the set speed, no harder than the stock MRCC's"""
     return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise)) if v_ego > v_cruise else a_cruise
 
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, model):
-    times = np.array(model.velocity.t)
-    speeds = np.array(model.velocity.x)
-    planned_min = float(np.min(speeds[times <= PULL_SLOWDOWN_HORIZON])) if len(times) and len(times) == len(speeds) else 0.0
-    slowing = planned_min < v_ego - PULL_SLOWDOWN_MARGIN or model.action.shouldStop or output_a_target_e2e <= PULL_MODEL_SLOWING
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model):
+    """The model's request blended toward the stock MRCC's. lead_d: m to the lead, None for none"""
+    drop = planned_drop(v_ego, model)
+    stop = model.action.shouldStop
+    w_plan = float(np.interp(drop, PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W))
+    w_brake = float(np.interp(output_a_target_e2e, PULL_BRAKE_BP, PULL_BRAKE_W))
+    w_lead = float(np.interp(lead_d / max(v_ego, 1.), PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W)) if lead_d is not None else 1.0
 
-    self.open_time = self.open_time + self.dt if not (lead or slowing) else 0.0
-    if self.open_time < PULL_OPEN_ROAD_TIME:
-      self.pull = 0.0
-      return output_a_target_e2e
+    self.clear_time = 0.0 if stop or min(w_plan, w_brake) < PULL_SLOWDOWN_W else self.clear_time + self.dt
+    if stop or drop >= PULL_HARD_DROP or output_a_target_e2e <= PULL_HARD_BRAKE:
+      self.w = 0.0
+    else:
+      rise = PULL_W_RISE * self.dt if self.clear_time >= PULL_CLEAR_TIME else 0.0
+      self.w = float(np.clip(min(w_plan, w_brake, w_lead), self.w - PULL_W_FALL * self.dt, self.w + rise))
+
     target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise))
-    self.pull = target if target < self.pull else min(target, self.pull + PULL_JERK * self.dt)
-    return max(output_a_target_e2e, self.pull)
+    return output_a_target_e2e + self.w * max(target - output_a_target_e2e, 0.0)
 
 
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,

@@ -130,8 +130,9 @@ class LongitudinalPlanner:
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     output_a_target_unpulled = output_a_target_e2e
     if self.set_speed_pull is not None:
+      lead = sm['radarState'].leadOne
       output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
-                                                       sm['radarState'].leadOne.present, sm['modelV2'])
+                                                       lead.dRel if lead.present else None, sm['modelV2'])
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
