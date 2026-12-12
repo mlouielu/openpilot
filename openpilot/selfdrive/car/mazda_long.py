@@ -20,6 +20,25 @@ def follow_time(bars: int) -> float:
   return FOLLOW_TIMES_S.get(bars, FOLLOW_TIMES_S[DEFAULT_BARS])
 
 
+# the cluster's lead distance, 1 (farther than four bars), 2 to 4 (at four to two bars), 5 (at one bar or nearer).
+# The levels meet halfway between the bars' following times
+_TIMES = [FOLLOW_TIMES_S[b] for b in (4, 3, 2, 1)]
+LEAD_LEVEL_EDGES_S = (_TIMES[0] + (_TIMES[0] - _TIMES[1]) / 2, *((a + b) / 2 for a, b in zip(_TIMES, _TIMES[1:], strict=False)))
+LEAD_LEVEL_HYST_S = 0.05
+
+
+def lead_distance_level(level: int, gap_s: float) -> int:
+  """The cluster's level for a time gap to the lead. The level shown (0 for none) is kept until the gap leaves its
+  band by LEAD_LEVEL_HYST_S, so it doesn't flicker between two levels"""
+  new = 1 + sum(gap_s < edge for edge in LEAD_LEVEL_EDGES_S)
+  if 1 <= level <= 5 and new != level:
+    upper = LEAD_LEVEL_EDGES_S[level - 2] if level > 1 else float('inf')
+    lower = LEAD_LEVEL_EDGES_S[level - 1] if level < 5 else 0.
+    if lower - LEAD_LEVEL_HYST_S <= gap_s < upper + LEAD_LEVEL_HYST_S:
+      return level
+  return new
+
+
 class MazdaLong:
   """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot; disengaging
   only disengages. The distance buttons step the stock 4 bars of following time"""
@@ -31,6 +50,12 @@ class MazdaLong:
     self._back_after_disengage = False  # held while engaged: hand back once openpilot disengages
     self._pressed: dict[str, int | None] = {"less": None, "more": None}  # when each button went down
     self._hold_done = False
+    self._lead_level = 0
+
+  def lead_level(self, gap_s: float | None) -> int | None:
+    """The cluster's lead distance for the time gap to the lead, None when there is no gap to go by"""
+    self._lead_level = 0 if gap_s is None else lead_distance_level(self._lead_level, gap_s)
+    return self._lead_level or None
 
   def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool) -> None:
     if not self.enabled or not can_list:
