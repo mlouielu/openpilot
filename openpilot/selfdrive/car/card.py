@@ -23,6 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
+from openpilot.selfdrive.car.mazda_long import MazdaLong
 
 REPLAY = "REPLAY" in os.environ
 
@@ -157,6 +158,9 @@ class Car:
     self.brake_lights = BrakeLights(self.CP)
     self.stock_acc = StockAcc(self.CP)
     self.mazda_fuel = MazdaFuel(self.CP)
+    self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
+    self.radar_owned = False
+    self.mazda_long_apply()
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -179,6 +183,12 @@ class Car:
     self.brake_lights.update(can_list)
     self.stock_acc.update(can_list)
     self.mazda_fuel.update(can_list)
+    radar = getattr(self.CI.CS, "radar", None)
+    bars = self.mazda_long.bars
+    self.radar_owned = bool(radar is not None and radar.owned)
+    self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned)
+    if self.mazda_long.bars != bars:
+      self.params.put("MazdaFollowBars", self.mazda_long.bars)
 
     self.sm.update(0)
 
@@ -201,6 +211,11 @@ class Car:
     CS.vCruiseCluster = float(self.v_cruise_helper.v_cruise_cluster_kph)
 
     return CS, RD
+
+  def mazda_long_apply(self):
+    # the stock radar keeps the bus until a held distance+ asks for openpilot longitudinal
+    if self.mazda_long.enabled:
+      self.CI.CC.radar_release_requested = not self.mazda_long.want_openpilot
 
   def state_publish(self, CS: car.CarState, RD: structs.RadarDataT | None):
     """carState and carParams publish loop"""
@@ -270,6 +285,7 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      self.mazda_long_apply()
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 

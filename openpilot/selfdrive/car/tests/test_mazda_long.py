@@ -1,0 +1,136 @@
+from opendbc.car.can_definitions import CanData
+from opendbc.car.structs import car
+from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_PT_BUS, POLICE_HOLD_S, TAKEOVER_HOLD_S, \
+                                             follow_time
+
+DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
+
+
+def btns(less: bool = False, more: bool = False) -> CanData:
+  # each button with its inverted copy: DISTANCE_LESS bit 7 / bit 8, DISTANCE_MORE bit 6 / bit 23
+  return CanData(MAZDA_CRZ_BTNS, bytes([0x80 * less | 0x40 * more, 0x01 * (not less), 0x80 * (not more), 0, 0, 0, 0, 0]), MAZDA_PT_BUS)
+
+
+def crz_ctrl(setting: int) -> CanData:
+  return CanData(MAZDA_CRZ_CTRL, bytes([0, 0, setting << 2, 0, 0, 0, 0, 0]), MAZDA_PT_BUS)
+
+
+class Car:
+  def __init__(self, bars: int = 4):
+    self.ml = MazdaLong(car.CarParams(brand="mazda", openpilotLongitudinalControl=True), bars)
+    self.t = 0
+    self.enabled = False
+    self.owned = False
+
+  def step(self, *frames: CanData, seconds: float = 0.1) -> None:
+    for _ in range(round(seconds * 1e9 / DT_NS)):
+      self.t += DT_NS
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned)
+
+  def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
+    self.step(btns(less, more), seconds=held_s)
+    self.step(btns())
+
+
+class TestMazdaLong:
+  def test_hold_distance_more_to_take_over(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S - 0.3)
+    assert not c.ml.want_openpilot
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert c.ml.want_openpilot
+
+  def test_disengaging_keeps_openpilot(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.owned = c.enabled = True
+    c.step(seconds=1.)
+    c.enabled = False
+    c.step(seconds=5.)
+    assert c.ml.want_openpilot and c.ml.owner(c.owned) == "openpilot"
+
+  def test_hold_again_gives_it_back(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert c.ml.owner(False) == "takingOver"
+    c.owned = True
+    assert c.ml.owner(c.owned) == "openpilot"
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert not c.ml.want_openpilot and c.ml.owner(c.owned) == "handingBack"
+    assert c.ml.owner(False) == "stock"
+
+  def test_hold_while_engaged_gives_it_back_after_disengaging(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.owned = c.enabled = True
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.step(seconds=5.)
+    assert c.ml.want_openpilot  # still driving
+    c.enabled = False
+    c.step()
+    assert not c.ml.want_openpilot
+
+  def test_second_hold_while_engaged_calls_the_hand_back_off(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.owned = c.enabled = True
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.enabled = False
+    c.step()
+    assert c.ml.want_openpilot
+
+  def test_second_hold_before_the_stop_calls_it_off(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert not c.ml.want_openpilot
+
+  def test_pending_takeover_times_out(self):
+    c = Car()
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    c.step(seconds=59.)
+    assert c.ml.want_openpilot
+    c.step(seconds=2.)
+    assert not c.ml.want_openpilot
+
+  def test_bars_step_like_stock_while_owned(self):
+    c = Car(bars=4)
+    c.owned = True
+    c.press(more=True)
+    assert c.ml.bars == 4  # no wrap at 4 bars
+    for expected in (3, 2, 1, 1):
+      c.press(less=True)
+      assert c.ml.bars == expected
+    c.press(more=True)
+    assert c.ml.bars == 2
+    assert c.ml.follow_time == follow_time(2) == 2.25
+
+  def test_police_hold_doesnt_take_a_bar(self):
+    c = Car(bars=4)
+    c.owned = True
+    c.press(less=True, held_s=POLICE_HOLD_S + 0.2)
+    assert c.ml.bars == 4
+
+  def test_takeover_hold_doesnt_add_a_bar(self):
+    c = Car(bars=3)
+    c.owned = True
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.2)
+    assert c.ml.bars == 3
+
+  def test_follows_the_stock_setting_until_owned(self):
+    c = Car(bars=4)
+    c.step(crz_ctrl(3))  # 2 bars
+    assert c.ml.bars == 2
+    c.step(crz_ctrl(0))  # cruise unavailable: keep the last
+    assert c.ml.bars == 2
+    c.press(less=True)  # the stock radar handles it
+    assert c.ml.bars == 2
+    c.owned = True
+    c.step(crz_ctrl(1))  # the radar's last frames once we own the bus
+    assert c.ml.bars == 2
+
+  def test_other_brands(self):
+    ml = MazdaLong(car.CarParams(brand="toyota", openpilotLongitudinalControl=True))
+    ml.update([(DT_NS, [btns(more=True)])], False, False)
+    assert not ml.enabled and not ml.want_openpilot

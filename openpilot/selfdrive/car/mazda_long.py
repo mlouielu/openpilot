@@ -1,0 +1,108 @@
+import time
+
+from opendbc.car.can_definitions import CanData
+from opendbc.car.structs import car
+
+# Mazda, decoded from raw bytes like mazda_fuel
+MAZDA_PT_BUS = 0
+MAZDA_CRZ_BTNS = 157  # 0x9d
+MAZDA_CRZ_CTRL = 540  # 0x21c
+TAKEOVER_HOLD_S = 2.0
+POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
+PENDING_TIMEOUT_S = 60.  # asked to take over while moving: wait this long for a stop
+
+# following time per stock distance bar
+FOLLOW_TIMES_S = {4: 3.0, 3: 2.55, 2: 2.25, 1: 2.0}
+DEFAULT_BARS = 4
+
+
+def follow_time(bars: int) -> float:
+  return FOLLOW_TIMES_S.get(bars, FOLLOW_TIMES_S[DEFAULT_BARS])
+
+
+class MazdaLong:
+  """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot; disengaging
+  only disengages. The distance buttons step the stock 4 bars of following time"""
+  def __init__(self, CP: car.CarParams, bars: int = DEFAULT_BARS):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self.bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
+    self.want_openpilot = False
+    self._requested_ns = 0
+    self._back_after_disengage = False  # held while engaged: hand back once openpilot disengages
+    self._pressed: dict[str, int | None] = {"less": None, "more": None}  # when each button went down
+    self._hold_done = False
+
+  def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool) -> None:
+    if not self.enabled or not can_list:
+      return
+
+    for nanos, frames in can_list:
+      for address, dat, src in frames:
+        if src != MAZDA_PT_BUS or len(dat) < 3:
+          continue
+        if address == MAZDA_CRZ_BTNS:
+          # each button with its inverted copy
+          self._button("less", bool(dat[0] & 0x80) and not dat[1] & 0x01, nanos, cc_enabled, radar_owned)
+          self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, cc_enabled, radar_owned)
+        elif address == MAZDA_CRZ_CTRL and not radar_owned:
+          # follow the stock setting while the radar has the bus, 1 is 4 bars ... 4 is 1 bar, 0 cruise unavailable
+          setting = (dat[2] >> 2) & 0x7
+          if 1 <= setting <= 4:
+            self.bars = 5 - setting
+
+    if self._back_after_disengage and not cc_enabled:
+      self._back_after_disengage = self.want_openpilot = False
+    elif self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
+      self.want_openpilot = False  # never got to a stop
+
+  def _button(self, name: str, pressed: bool, nanos: int, cc_enabled: bool, radar_owned: bool) -> None:
+    since = self._pressed[name]
+    if pressed and since is None:
+      self._pressed[name] = nanos
+      if name == "more":
+        self._hold_done = False
+    elif pressed and name == "more" and not self._hold_done and nanos - since >= TAKEOVER_HOLD_S * 1e9:
+      self._hold_done = True
+      if not self.want_openpilot:
+        self.want_openpilot, self._requested_ns = True, nanos
+      elif cc_enabled:
+        self._back_after_disengage = not self._back_after_disengage  # a second hold while engaged calls it off
+      else:
+        self.want_openpilot = False
+    elif not pressed and since is not None:
+      self._pressed[name] = None
+      held_s = (nanos - since) / 1e9
+      # short presses step the bars while openpilot has the bus; the stock radar handles them otherwise
+      if radar_owned and name == "more" and held_s < TAKEOVER_HOLD_S:
+        self.bars = min(self.bars + 1, 4)
+      elif radar_owned and name == "less" and held_s < POLICE_HOLD_S:
+        self.bars = max(self.bars - 1, 1)
+
+  def owner(self, radar_owned: bool) -> str:
+    """who controls speed: stock, takingOver, openpilot or handingBack, as custom.StockAcc.Owner"""
+    if radar_owned:
+      return "openpilot" if self.want_openpilot else "handingBack"
+    return "takingOver" if self.want_openpilot else "stock"
+
+  @property
+  def follow_time(self) -> float:
+    return follow_time(self.bars)
+
+
+class MazdaFollowBars:
+  """The bars card keeps in MazdaFollowBars, for the planner's following time and the cluster. None off the Mazda"""
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._bars = DEFAULT_BARS
+    self._read_t = float('-inf')
+
+  def bars(self) -> int | None:
+    if not self.enabled:
+      return None
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      bars = self._params.get("MazdaFollowBars", return_default=True)
+      self._bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
+    return self._bars
