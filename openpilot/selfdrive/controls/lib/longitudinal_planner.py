@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, SetSpeedPull
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -40,6 +40,8 @@ class LongitudinalPlanner:
     self.fcw = False
     self.dt = dt
     self.accel_boost = AccelBoost()
+    # the Mazda: on an open road the set speed lifts the model's acceleration to its stock MRCC's
+    self.set_speed_pull = SetSpeedPull() if CP.brand == "mazda" and CP.openpilotLongitudinalControl else None
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
 
@@ -76,6 +78,8 @@ class LongitudinalPlanner:
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      if self.set_speed_pull is not None:
+        self.set_speed_pull.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -117,6 +121,9 @@ class LongitudinalPlanner:
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    if self.set_speed_pull is not None:
+      output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, self.a_cruise, v_ego, v_cruise,
+                                                       sm['radarState'].leadOne.present, sm['modelV2'])
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
