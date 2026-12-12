@@ -58,6 +58,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
     glide @3;  # cruise's request, softened over the set speed
     lead @4;  # the following-distance MPC, for a lead
     closing @5;  # the closing glide's cap, for a lead the car is closing in on at highway speed
+    curve @6;  # the curve limit's cap, for a bend on the model's path ahead, e.g. an exit ramp
   }
 }
 
