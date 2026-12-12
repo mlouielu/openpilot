@@ -4,8 +4,9 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import PULL_CLEAR_TIME, PULL_W_RISE, SetSpeedPull, longitudinal_source, \
+from openpilot.selfdrive.controls.lib.accel_boost import PULL_CLEAR_TIME, PULL_W_RISE, SetSpeedBlend, SetSpeedPull, longitudinal_source, \
   stock_cruise_accel, stock_overspeed_accel
+import itertools
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -67,7 +68,7 @@ class TestSetSpeedPull:
   def test_lets_go_for_a_planned_slowdown(self):
     pull = pulling()
     out = run(pull, 1., 0.1, 40 * MPH, 55 * MPH, plan_accel=-0.5)  # the plan drops 2.5 m/s within 5 s
-    assert all(b <= a + 1e-9 for a, b in zip(out, out[1:], strict=False))  # only ever toward the model's
+    assert all(b <= a + 1e-9 for a, b in itertools.pairwise(out))  # only ever toward the model's
     assert out[-1] == 0.1
 
   def test_waits_after_a_slowdown(self):
@@ -89,6 +90,25 @@ class TestSetSpeedPull:
     pull = SetSpeedPull()
     for a_e2e in (1.2, 0.3, -0.2, -1.0):
       assert min(run(pull, 3., a_e2e, 30 * MPH, 55 * MPH)) >= a_e2e
+
+  def test_blend_drives_on_the_mpc_and_the_stock_curve(self):
+    v, vc = 40 * MPH, 55 * MPH
+    blend = SetSpeedBlend()
+    out = [blend.update(0.05, 2.0, v, vc, 0.2, model(v)) for _ in range(round(6. / DT_MDL))]
+    assert abs(out[0] - 0.05) < 1e-9  # from the model's request ...
+    assert abs(out[-1] - 0.2) < 1e-6  # ... to the MPC's, nearer than the stock curve (a lead at the bar)
+    assert abs(blend.update(0.05, 2.0, v, vc, 2.0, model(v)) - stock_cruise_accel(v, vc)) < 1e-6  # no lead: the stock curve
+    assert abs(blend.update(0.6, 2.0, v, vc, 0.0, model(v))) < 1e-9  # the model's hanging back doesn't count, nor its gas
+
+  def test_blend_leaves_slowdowns_to_the_model(self):
+    v, vc = 40 * MPH, 55 * MPH
+    for a_e2e, plan_accel, stop in ((-0.6, 0., False), (-0.3, -1.5, False), (0.1, 0., True)):
+      blend = SetSpeedBlend()
+      for _ in range(round(6. / DT_MDL)):
+        blend.update(0.05, 2.0, v, vc, 0.3, model(v))
+      assert abs(blend.update(a_e2e, 2.0, v, vc, 0.3, model(v, plan_accel, stop)) - min(a_e2e, 0.3)) < 1e-9
+    blend = SetSpeedBlend()
+    assert abs(blend.update(0.1, 2.0, v, vc, -1.0, model(v)) + 1.0) < 1e-9  # the MPC braking for a lead always counts
 
   def test_glide_over_the_set_speed(self):
     vc = 45 * MPH

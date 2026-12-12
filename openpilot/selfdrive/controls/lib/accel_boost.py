@@ -105,13 +105,11 @@ class SetSpeedPull:
     """The cruise request over the set speed, no harder than the stock MRCC's"""
     return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise)) if v_ego > v_cruise else a_cruise
 
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model):
-    """The model's request blended toward the stock MRCC's. lead_d: m to the lead, None for none"""
+  def _update_weight(self, output_a_target_e2e, v_ego, model, w_lead=1.0):
     drop = planned_drop(v_ego, model)
     stop = model.action.shouldStop
     w_plan = float(np.interp(drop, PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W))
     w_brake = float(np.interp(output_a_target_e2e, PULL_BRAKE_BP, PULL_BRAKE_W))
-    w_lead = float(np.interp(lead_d / max(v_ego, 1.), PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W)) if lead_d is not None else 1.0
 
     self.clear_time = 0.0 if stop or min(w_plan, w_brake) < PULL_SLOWDOWN_W else self.clear_time + self.dt
     if stop or drop >= PULL_HARD_DROP or output_a_target_e2e <= PULL_HARD_BRAKE:
@@ -120,8 +118,25 @@ class SetSpeedPull:
       rise = PULL_W_RISE * self.dt if self.clear_time >= PULL_CLEAR_TIME else 0.0
       self.w = float(np.clip(min(w_plan, w_brake, w_lead), self.w - PULL_W_FALL * self.dt, self.w + rise))
 
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, lead_d, model):
+    """The model's request blended toward the stock MRCC's. lead_d: m to the lead, None for none"""
+    w_lead = float(np.interp(lead_d / max(v_ego, 1.), PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W)) if lead_d is not None else 1.0
+    self._update_weight(output_a_target_e2e, v_ego, model, w_lead)
     target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise))
     return output_a_target_e2e + self.w * max(target - output_a_target_e2e, 0.0)
+
+
+class SetSpeedBlend(SetSpeedPull):
+  """Blended, the Mazda's other way: the MPC (leads, at the bar's following time) and cruise (the stock curve under
+  the set speed) drive, and the model's request takes over only as far as it plans a slowdown, with the pull's weight
+  without its lead fade, so the model's own distance to a lead doesn't count:
+    acc = min(mpc, cruise target)
+    request = acc - (1 - w) * max(acc - model, 0)"""
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model):
+    self._update_weight(output_a_target_e2e, v_ego, model)
+    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise)) if v_ego < v_cruise else a_cruise
+    acc = min(a_mpc, target)
+    return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 
 
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
@@ -131,4 +146,4 @@ def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_
     return "lead" if mpc_lead else "cruise"
   if chosen == 1:
     return "glide" if glided_accel > cruise_accel + 1e-4 else "cruise"
-  return "pull" if pulled_accel > model_accel + 1e-4 else "model"
+  return "pull" if abs(pulled_accel - model_accel) > 1e-4 else "model"  # the set-speed pull or blend moved it
