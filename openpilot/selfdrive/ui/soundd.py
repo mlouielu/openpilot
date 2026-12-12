@@ -95,6 +95,7 @@ class Soundd:
     # the Mazda: a chime once a switch between its stock ACC and openpilot is done, after any alert sound playing
     self.switch_chime = SwitchChime()
     self.switch_chime_until: float | None = None
+    self.switch_chime_sound = AudibleAlert.preAlert
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -177,13 +178,15 @@ class Soundd:
 
   def update_switch_chime(self, sm):
     now = time.monotonic()
-    if sm.updated['stockAcc'] and self.switch_chime.update(str(sm['stockAcc'].owner)):
+    if sm.updated['stockAcc'] and (chime := self.switch_chime.update(str(sm['stockAcc'].owner))) is not None:
+      # a soft chime for a switch, the engage chime once SET works again
+      self.switch_chime_sound = AudibleAlert.engage if chime == "ready" else AudibleAlert.preAlert
       self.switch_chime_until = now + SWITCH_CHIME_WAIT_S
     if self.switch_chime_until is not None:
       if now > self.switch_chime_until:
         self.switch_chime_until = None
       elif self.current_alert == AudibleAlert.none:
-        self.update_alert(AudibleAlert.preAlert)
+        self.update_alert(self.switch_chime_sound)
         self.switch_chime_until = None
 
   def calculate_volume(self, weighted_db):
