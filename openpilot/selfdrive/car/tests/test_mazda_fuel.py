@@ -86,6 +86,16 @@ class TestMpgPeek(OpenpilotTestCase):
       fuel.update(frame(10 + i * 0.02, MAZDA_CRZ_BTNS, MORE_DOWN))
     assert fuel.peek_count == 0
 
+  def test_own_crz_ctrl_under_openpilot_longitudinal(self):
+    # once openpilot stands in for the radar, the distance setting comes from our own CRZ_CTRL as the panda echoes it
+    fuel = MazdaFuel(car.CarParams(brand="mazda"))
+    fuel.update([(int(9.99e9), [CanData(MAZDA_CRZ_CTRL, FARTHEST, MAZDA_PT_BUS + 128)])])
+    fuel.update(frame(10.0, MAZDA_CRZ_BTNS, MORE_DOWN))
+    fuel.update(frame(10.08, MAZDA_CRZ_BTNS, MORE_UP))
+    fuel.update(frame(10.2, MAZDA_CRZ_BTNS, MORE_DOWN))
+    fuel.update(frame(10.28, MAZDA_CRZ_BTNS, MORE_UP))
+    assert fuel.peek_count == 1
+
   def test_not_at_farthest(self):
     # distance+ moves the car's following distance here, so it's not a gesture
     fuel = MazdaFuel(car.CarParams(brand="mazda"))

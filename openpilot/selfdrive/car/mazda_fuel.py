@@ -44,7 +44,8 @@ class MazdaFuel:
             self.drive_m += ((counters[0] - self._counters[0]) % 256) * METERS_PER_COUNT
             self.drive_ml += ((counters[1] - self._counters[1]) % 256) * ML_PER_COUNT
           self._counters = counters
-        elif src == MAZDA_PT_BUS and address == MAZDA_CRZ_CTRL and len(dat) > 2:
+        elif src in (MAZDA_PT_BUS, MAZDA_PT_BUS + 128) and address == MAZDA_CRZ_CTRL and len(dat) > 2:
+          # the stock radar's, or under openpilot longitudinal our own as the panda echoes it
           self._distance = (dat[2] >> 2) & 0x7
         elif src == MAZDA_PT_BUS and address == MAZDA_CRZ_BTNS and len(dat) > 2:
           # DISTANCE_MORE, with its inverted copy
