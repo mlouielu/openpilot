@@ -71,7 +71,8 @@ def police_recording(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("PoliceRecording") and (stop_at <= 0. or time.monotonic() < stop_at)
 
 def recording_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return police_recording(started, params, CP) or params.get_bool("SentryRecording")
+  sentry_until = params.get("SentryRecordingUntil", return_default=True) or 0.
+  return police_recording(started, params, CP) or time.monotonic() < sentry_until
 
 def sentry(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and params.get_bool("SentryMode")

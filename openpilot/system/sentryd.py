@@ -2,7 +2,8 @@
 """Sentry mode: record a short clip when someone moves the parked car.
 
 Once the engine has been off for the arming delay, the accelerometer is checked at 10 Hz. Sustained motion sets
-SentryRecording for the clip length, which keeps camerad, encoderd, loggerd and micd running like police recording does.
+SentryRecordingUntil to the clip's end, and until then the manager keeps camerad, encoderd, loggerd and micd running
+like police recording does. The clip ends on time even if sentryd dies.
 The cameras are off until then, so a clip starts a second or two after the motion did.
 
 Motion detection is ported from StarPilot's sentry_mode/policy.py (MIT): a change in the acceleration magnitude
@@ -21,12 +22,13 @@ from dataclasses import dataclass
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
+from openpilot.system.loggerd.preserve import preserve_current_segment
 
 DT = 0.1
 MAX_SAMPLE_AGE_S = 0.5
 WARNING_COUNT = 10
 WINDOW_S = 60.
-BOOKMARK_AFTER_S = 5.  # loggerd is up by then
+PRESERVE_AFTER_S = 5.  # loggerd's segment exists by then
 COOLDOWN_S = 10.  # the device settles after the cameras and fan stop
 MAX_EVENTS = 100
 POWER_LOG_INTERVAL_S = 3600.
@@ -132,14 +134,13 @@ def power_sample(wall_time: int, voltage_mV: int, budget_uWh: int, draw_W: float
 
 def main():
   params = Params()
-  pm = messaging.PubMaster(['userBookmark'])
   sm = messaging.SubMaster(['accelerometer', 'deviceState', 'pandaStates', 'peripheralState'])
   rk = Ratekeeper(1. / DT, print_delay_threshold=None)
   sentry = Sentry()
   accel_t = 0.
   clip_t: float | None = None
   clip_time = 0
-  bookmarked = False
+  preserved = False
   settings_t = 0.
   power_log_t: float | None = None
   shutdown_logged = False
@@ -185,21 +186,21 @@ def main():
     accel = (v[0], v[1], v[2]) if t - accel_t < MAX_SAMPLE_AGE_S and len(v) == 3 else None
 
     if sentry.update(t, parked, accel):
-      params.put_bool("SentryRecording", True)
+      params.put("SentryRecordingUntil", sentry.recording_until)
       # wall time, for the event list
-      clip_t, clip_time, bookmarked = t, int(datetime.datetime.now().timestamp()), False
+      clip_t, clip_time, preserved = t, int(datetime.datetime.now().timestamp()), False
 
     if clip_t is not None:
-      if not bookmarked and t - clip_t > BOOKMARK_AFTER_S:
+      if not preserved and t - clip_t > PRESERVE_AFTER_S:
         # keeps the deleter off the clip
-        pm.send('userBookmark', messaging.new_message('userBookmark'))
-        bookmarked = True
+        preserve_current_segment()
+        preserved = True
       if not sentry.recording:
         events = params.get("SentryEvents") or []
         events.append({"time": clip_time, "route": params.get("CurrentRoute") or ""})
         params.put("SentryEvents", events[-MAX_EVENTS:])
         params.put("SentryUnseen", (params.get("SentryUnseen") or 0) + 1)
-        params.put_bool("SentryRecording", False)
+        params.put("SentryRecordingUntil", 0.)
         clip_t = None
 
     rk.keep_time()
