@@ -16,8 +16,8 @@ MOVING_TAKEOVER_MAX_KPH = 130.
 # handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
 RADAR_BOOT_TIMEOUT_S = 60.
 
-# following time per stock distance bar
-FOLLOW_TIMES_S = {4: 3.0, 3: 2.55, 2: 2.25, 1: 2.0}
+# following time per distance bar, the stock radar's: its gaps when following, ~50/40/30/25 m at 80 km/h
+FOLLOW_TIMES_S = {4: 2.2, 3: 1.8, 2: 1.4, 1: 1.1}
 DEFAULT_BARS = 4
 
 

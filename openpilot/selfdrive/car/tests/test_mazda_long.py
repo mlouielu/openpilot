@@ -98,7 +98,7 @@ class TestMazdaLong:
       assert c.ml.bars == expected
     c.press(more=True)
     assert c.ml.bars == 2
-    assert c.ml.follow_time == follow_time(2) == 2.25
+    assert c.ml.follow_time == follow_time(2) == 1.4
 
   def test_police_hold_doesnt_take_a_bar(self):
     c = Car(bars=4)
@@ -125,7 +125,7 @@ class TestMazdaLong:
     assert c.ml.bars == 2
 
   def test_lead_levels_follow_the_bars(self):
-    assert [round(e, 3) for e in LEAD_LEVEL_EDGES_S] == [3.225, 2.775, 2.4, 2.125]
+    assert [round(e, 3) for e in LEAD_LEVEL_EDGES_S] == [2.4, 2.0, 1.6, 1.25]
     # steady at a bar's following time shows that bar: four bars is level 2 ... one bar is level 5
     for bars, level in ((4, 2), (3, 3), (2, 4), (1, 5)):
       assert lead_distance_level(0, follow_time(bars)) == level
@@ -133,18 +133,18 @@ class TestMazdaLong:
     assert lead_distance_level(0, 0.8) == 5
 
   def test_lead_level_hysteresis(self):
-    assert lead_distance_level(2, 2.74) == 2  # under 2.775, within the hysteresis
-    assert lead_distance_level(2, 2.70) == 3
-    assert lead_distance_level(3, 2.80) == 3
-    assert lead_distance_level(3, 2.85) == 2
+    assert lead_distance_level(2, 1.97) == 2  # under 2.0, within the hysteresis
+    assert lead_distance_level(2, 1.93) == 3
+    assert lead_distance_level(3, 2.03) == 3
+    assert lead_distance_level(3, 2.07) == 2
 
   def test_lead_level_without_gap(self):
     c = Car()
     assert c.ml.lead_level(None) is None
-    assert c.ml.lead_level(3.0) == 2
-    assert c.ml.lead_level(2.76) == 2
+    assert c.ml.lead_level(2.2) == 2
+    assert c.ml.lead_level(1.97) == 2
     assert c.ml.lead_level(None) is None
-    assert c.ml.lead_level(2.76) == 3  # a new lead starts fresh
+    assert c.ml.lead_level(1.97) == 3  # a new lead starts fresh
 
   def handed_back(self) -> Car:
     c = Car()
