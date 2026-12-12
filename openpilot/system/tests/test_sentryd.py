@@ -35,6 +35,13 @@ class TestMotionDetector:
     events = [m.update(i * DT, shake(i)) for i in range(WARNING_COUNT + 1)]
     assert events.index(True) == WARNING_COUNT
 
+  def test_event_says_what_triggered_it(self):
+    m = MotionDetector()
+    for i in range(WARNING_COUNT + 1):
+      m.update(i * DT, shake(i))
+    assert m.last_event == {"peak": round(SENSITIVITY * 2, 3), "triggers": WARNING_COUNT, "window_s": round((WARNING_COUNT - 1) * DT, 1),
+                            "sensitivity": SENSITIVITY}
+
   def test_triggers_spread_out_too_far_are_not_an_event(self):
     m = MotionDetector()
     t = 0.
@@ -54,6 +61,7 @@ class TestSentry:
     sentry, t = armed_sentry()
     t, clips = run(sentry, t, 5., moving=True)
     assert clips == 1 and sentry.recording
+    assert sentry.trigger is not None and sentry.trigger["triggers"] == WARNING_COUNT
     t, _ = run(sentry, t, CLIP_S)
     assert not sentry.recording
 

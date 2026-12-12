@@ -64,19 +64,23 @@ class MotionDetector:
 
   def reset(self) -> None:
     self._prev_magnitude: float | None = None
-    self._triggers: deque[float] = deque()
+    self._triggers: deque[tuple[float, float]] = deque()  # (time, change in magnitude)
+    self.last_event: dict | None = None
 
   def update(self, t: float, accel: tuple[float, float, float]) -> bool:
-    """True when the motion adds up to an event"""
+    """True when the motion adds up to an event; last_event then says what it was"""
     magnitude = math.hypot(*accel)
     prev, self._prev_magnitude = self._prev_magnitude, magnitude
     if prev is None or abs(magnitude - prev) <= self.sensitivity:
       return False
 
-    self._triggers.append(t)
-    while self._triggers and t - self._triggers[0] > WINDOW_S:
+    self._triggers.append((t, abs(magnitude - prev)))
+    while self._triggers and t - self._triggers[0][0] > WINDOW_S:
       self._triggers.popleft()
     if len(self._triggers) >= WARNING_COUNT:
+      # a firm bump is a high peak over a short window, wind or a passing truck just clears the threshold for longer
+      self.last_event = {"peak": round(max(d for _, d in self._triggers), 3), "triggers": len(self._triggers),
+                         "window_s": round(t - self._triggers[0][0], 1), "sensitivity": self.sensitivity}
       self._triggers.clear()
       return True
     return False
@@ -91,6 +95,7 @@ class Sentry:
     self.quiet_until = 0.
     self.clip_starts: deque[float] = deque()
     self.state = "off"  # off, no sensor, arming, armed or recording; SentryState for ssh and the home screen
+    self.trigger: dict | None = None  # what started the last clip
 
   def set_settings(self, settings: SentrySettings) -> None:
     self.settings = settings
@@ -140,6 +145,7 @@ class Sentry:
       return False
     self.clip_starts.append(t)
     self.recording_until = t + self.settings.clip_s
+    self.trigger = self.motion.last_event
     return True
 
 
@@ -158,6 +164,7 @@ def main():
   clip_t: float | None = None
   clip_time = 0
   preserved = False
+  clip_trigger: dict | None = None
   state_prev: tuple[str, float | None] | None = None
   settings_t = 0.
   power_log_t: float | None = None
@@ -207,6 +214,7 @@ def main():
       params.put("SentryRecordingUntil", sentry.recording_until)
       # wall time, for the event list
       clip_t, clip_time, preserved = t, int(datetime.datetime.now().timestamp()), False
+      clip_trigger = sentry.trigger
 
     # only on changes; arms_at is monotonic time, for the home screen's countdown
     if (sentry.state, sentry.arms_at) != state_prev:
@@ -220,7 +228,7 @@ def main():
         preserved = True
       if not sentry.recording:
         events = params.get("SentryEvents") or []
-        events.append({"time": clip_time, "route": params.get("CurrentRoute") or ""})
+        events.append({"time": clip_time, "route": params.get("CurrentRoute") or "", **(clip_trigger or {})})
         params.put("SentryEvents", events[-MAX_EVENTS:])
         params.put("SentryUnseen", (params.get("SentryUnseen") or 0) + 1)
         params.put("SentryRecordingUntil", 0.)
