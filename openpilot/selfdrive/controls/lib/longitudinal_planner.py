@@ -7,8 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, SetSpeedBlend, SetSpeedPull, \
-  longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, ClosingGlide, CutInSoftening, OutputSmoother, SetSpeedBlend, \
+  SetSpeedPull, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -51,6 +51,8 @@ class LongitudinalPlanner:
     mazda_long = self.set_speed_pull is not None
     self.cut_in = CutInSoftening() if mazda_long else None
     self.closing_glide = ClosingGlide() if mazda_long else None
+    # and the request changes no faster than its stock MRCC's, across the switches between them
+    self.smoother = OutputSmoother() if mazda_long else None
     self.long_source = ("model", 0., 0., 0., 0., 0.)  # what the pick came from, for longitudinalSource
     self.curve_speed = CurveSpeed(dt)
     self.mazda_follow = MazdaFollowBars(CP, Params())
@@ -95,6 +97,8 @@ class LongitudinalPlanner:
         self.cut_in.reset()
       if self.closing_glide is not None:
         self.closing_glide.reset()
+      if self.smoother is not None:
+        self.smoother.reset(self.output_a_target)
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -175,6 +179,8 @@ class LongitudinalPlanner:
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    if self.smoother is not None:
+      self.output_a_target = self.smoother.update(float(self.output_a_target), v_ego, emergency=self.fcw)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
