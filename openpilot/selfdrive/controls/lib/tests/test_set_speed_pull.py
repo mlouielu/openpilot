@@ -23,6 +23,10 @@ def run(pull: SetSpeedPull, seconds: float, a_e2e: float, v_ego: float, v_cruise
   return [pull.update(a_e2e, a_cruise, v_ego, v_cruise, lead_d, model(v_ego, plan_accel, stop)) for _ in range(round(seconds / DT_MDL))]
 
 
+def run_model(pull: SetSpeedPull, seconds: float, a_e2e: float, v_ego: float, v_cruise: float, md) -> list[float]:
+  return [pull.update(a_e2e, 2.0, v_ego, v_cruise, None, md) for _ in range(round(seconds / DT_MDL))]
+
+
 def pulling(v_ego=40 * MPH, v_cruise=55 * MPH) -> SetSpeedPull:
   pull = SetSpeedPull()
   run(pull, PULL_CLEAR_TIME + 1. / PULL_W_RISE + 0.5, 0.1, v_ego, v_cruise)
@@ -58,6 +62,17 @@ class TestSetSpeedPull:
     pull = pulling()
     out = run(pull, 3., -0.1, 40 * MPH, 55 * MPH, plan_accel=-0.05)
     assert min(out) > 0.4
+
+  def test_curve_is_the_models(self):
+    v, vc = 45 * MPH, 55 * MPH
+    pull = pulling(v, vc)
+    curve = model(v)
+    curve.orientationRate = SimpleNamespace(z=[2.5 / v] * len(T_IDXS))  # 2.5 m/s^2 sideways
+    out = [pull.update(0.2, 2.0, v, vc, None, curve) for _ in range(round(1. / DT_MDL))]
+    assert out[-1] == 0.2  # the model's own, out of the curve too
+    straight = model(v)
+    straight.orientationRate = SimpleNamespace(z=[0.] * len(T_IDXS))
+    assert set(run_model(pull, PULL_CLEAR_TIME - 0.1, 0.2, v, vc, straight)) == {0.2}  # not straight back after it
 
   def test_lets_go_at_once(self):
     v, vc = 40 * MPH, 55 * MPH

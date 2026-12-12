@@ -64,6 +64,10 @@ PULL_HARD_BRAKE = -0.5  # m/s^2 model request: let go at once
 PULL_W_RISE, PULL_W_FALL = 0.4, 2.0  # how fast the weight may change, per s
 PULL_SLOWDOWN_W = 0.5  # a plan or brake weight under this is a slowdown: the weight rises again only after ...
 PULL_CLEAR_TIME = 1.5  # ... s without one
+# a curve counts as a slowdown: the model slows the car into it and speeds it up out of it, and the pull lifting its
+# request after the apex takes the exit too fast. By the sideways accel the model's path has within PULL_CURVE_HORIZON
+PULL_CURVE_HORIZON = 3.  # s
+PULL_CURVE_BP, PULL_CURVE_W = [1.0, 2.0], [1., 0.]  # m/s^2 sideways
 
 
 # Over the set speed, e.g. on a descent, the stock MRCC lets the car glide 2 to 3 mph over before it slows it, and
@@ -153,6 +157,16 @@ class GradeEstimate:
     return self.grade.update(slope - self.offset.x)
 
 
+def planned_lat_accel(model) -> float:
+  """m/s^2, the most sideways accel on the model's path within PULL_CURVE_HORIZON: yaw rate x speed"""
+  rate = getattr(model, 'orientationRate', None)
+  times = np.array(model.velocity.t)
+  if rate is None or not len(times) or len(rate.z) != len(times) or len(model.velocity.x) != len(times):
+    return 0.0
+  near = times <= PULL_CURVE_HORIZON
+  return float(np.max(np.abs(np.array(rate.z)[near] * np.array(model.velocity.x)[near])))
+
+
 def planned_drop(v_ego: float, model) -> float:
   """m/s the model's plan slows within PULL_SLOWDOWN_HORIZON"""
   times = np.array(model.velocity.t)
@@ -180,6 +194,7 @@ class SetSpeedPull:
     stop = model.action.shouldStop
     w_plan = float(np.interp(drop, PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W))
     w_brake = float(np.interp(output_a_target_e2e, PULL_BRAKE_BP, PULL_BRAKE_W))
+    w_plan = min(w_plan, float(np.interp(planned_lat_accel(model), PULL_CURVE_BP, PULL_CURVE_W)))  # a curve: the model's
 
     self.clear_time = 0.0 if stop or min(w_plan, w_brake) < PULL_SLOWDOWN_W else self.clear_time + self.dt
     if stop or drop >= PULL_HARD_DROP or output_a_target_e2e <= PULL_HARD_BRAKE:
