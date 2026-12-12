@@ -118,6 +118,9 @@ class LongitudinalPlanner:
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
+    if self.set_speed_pull is not None and not sm['controlsState'].forceDecel:
+      # the Mazda glides over the set speed like its stock MRCC
+      self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
