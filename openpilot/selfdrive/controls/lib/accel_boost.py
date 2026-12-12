@@ -80,15 +80,20 @@ def stock_overspeed_accel(v_ego: float, v_cruise: float) -> float:
 
 def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0.) -> float:
   """What the stock MRCC asks for this far under the set speed, at this speed and grade"""
-  return min(float(np.interp(v_cruise - v_ego, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
-             float(np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_V)))
+  gap = v_cruise - v_ego
+  uphill = np.interp(gap, UPHILL_GAP_BP, [np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_NEAR_V),
+                                          np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_FAR_V)])
+  return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)), float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)), float(uphill))
 
 
 # Uphill the stock MRCC asks for less: its median ACCEL_CMD goes from +0.37 on the flat to +0.22-0.26 on 3-8% grades
 # (3 h of stock MRCC), and the car, gaining little, keeps its gear at ~2000 rpm. Asking for the flat's on a hill holds
-# a lower gear and revs to 3500+ before it shifts up. The set-speed pull and blend ask no more than this uphill
+# a lower gear and revs to 3500+ before it shifts up. The set-speed pull and blend ask no more than this uphill:
+# its median near the set speed, and more far under it, where stock asks for more too (~p75)
 UPHILL_GRADE_BP = [0.015, 0.03, 0.045, 0.06]
-UPHILL_CAP_V = [3.0, 0.45, 0.35, 0.30]  # m/s^2
+UPHILL_CAP_NEAR_V = [3.0, 0.45, 0.35, 0.30]  # m/s^2, within 4 mph of the set speed
+UPHILL_CAP_FAR_V = [3.0, 0.60, 0.50, 0.45]  # 10+ mph under it
+UPHILL_GAP_BP = [4 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS]
 
 # The grade, from the calibrated pitch in carControl.orientationNED. It reads ~2.7% steeper than the road's, measured
 # against the car's accelerometer over 8 routes (the camera's calibration isn't level with gravity); the offset is

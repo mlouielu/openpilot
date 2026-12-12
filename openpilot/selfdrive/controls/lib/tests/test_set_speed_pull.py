@@ -114,7 +114,9 @@ class TestSetSpeedPull:
     v, vc = 45 * MPH, 60 * MPH
     flat = stock_cruise_accel(v, vc)
     assert stock_cruise_accel(v, vc, 0.01) == flat
-    assert abs(stock_cruise_accel(v, vc, 0.06) - 0.30) < 1e-6
+    assert abs(stock_cruise_accel(57 * MPH, vc, 0.06) - 0.30) < 1e-6  # near the set speed: stock's median
+    assert abs(stock_cruise_accel(v, vc, 0.06) - 0.45) < 1e-6  # 15 mph under: more
+    assert 0.30 < stock_cruise_accel(53 * MPH, vc, 0.06) < 0.45
     assert stock_cruise_accel(v, vc, -0.05) == flat  # downhill: as on the flat
     pull = pulling(v, vc)
     assert abs(pull.update(0.1, 2.0, v, vc, None, model(v), grade=0.056) - stock_cruise_accel(v, vc, 0.056)) < 1e-6
