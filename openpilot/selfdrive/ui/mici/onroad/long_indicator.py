@@ -10,7 +10,8 @@ from openpilot.system.ui.widgets import Widget
 
 
 # debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
-# what set the acceleration
+# what set the acceleration, after the way it's planned: "pull" (the set-speed pull) or "blend" (blended). Tapping it
+# switches the two (MazdaLongBlended)
 SOURCE_COLORS = {
   'model': (255, 255, 255),
   'pull': (51, 204, 102),  # the set speed lifted the model's request
@@ -22,24 +23,40 @@ SOURCE_FONT_SIZE = 28
 SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confidence ball
 SOURCE_TOP = 12
 SOURCE_PAD = 6
+SOURCE_TAP_PAD = 24  # px around the label that still counts as a tap on it
+_source_rect: rl.Rectangle | None = None  # where the label was last drawn, None while it isn't
+
+
+def long_source_tapped(pos) -> bool:
+  """A tap on the source label switches the set-speed pull and blended"""
+  r = _source_rect
+  if r is None or not (r.x - SOURCE_TAP_PAD <= pos.x <= r.x + r.width + SOURCE_TAP_PAD and
+                       r.y - SOURCE_TAP_PAD <= pos.y <= r.y + r.height + SOURCE_TAP_PAD):
+    return False
+  ui_state.params.put_bool("MazdaLongBlended", not ui_state.sm["longitudinalSource"].blended)
+  return True
 
 
 def draw_long_source(rect: rl.Rectangle) -> None:
   """The source label for the camera view in rect"""
+  global _source_rect
+  _source_rect = None
   stock_acc = ui_state.sm['stockAcc']
   if not (ui_state.started and stock_acc.followBars > 0 and str(stock_acc.owner) == 'openpilot' and
           ui_state.received_since_started('longitudinalSource')):
     return
-  source = str(ui_state.sm['longitudinalSource'].source)
+  long_source = ui_state.sm['longitudinalSource']
+  source = str(long_source.source)
+  text = f"{'blend' if long_source.blended else 'pull'} · {source}"
   font = gui_app.font(FontWeight.SEMI_BOLD)
-  size = measure_text_cached(font, source, SOURCE_FONT_SIZE)
+  size = measure_text_cached(font, text, SOURCE_FONT_SIZE)
   x = rect.x + rect.width - SOURCE_RIGHT - size.x
   y = rect.y + SOURCE_TOP
   alpha = 1.0 if ui_state.status != UIStatus.DISENGAGED else 0.5
-  rl.draw_rectangle_rounded(rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD),
-                            0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+  _source_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
+  rl.draw_rectangle_rounded(_source_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
   r, g, b = SOURCE_COLORS.get(source, SOURCE_COLORS['model'])
-  rl.draw_text_ex(font, source, rl.Vector2(x, y), SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
+  rl.draw_text_ex(font, text, rl.Vector2(x, y), SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
 
 class LongIndicator(Widget):
