@@ -139,9 +139,134 @@ class SetSpeedBlend(SetSpeedPull):
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 
 
+# Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes
+# the MPC brake at once, also when it's pulling away; the stock MRCC lets go of the gas or brakes gently. For a new
+# lead with time to spare, the MPC's braking starts at CUTIN_FLOOR and may grow by CUTIN_FLOOR_RATE per s; nearer
+# or closing fast (CUTIN_SAFE_TTC, CUTIN_SAFE_GAP) the softening fades out and it brakes as the MPC asks
+CUTIN_JUMP = 4.  # m the lead's distance drops in a frame: another car
+LEAD_GONE = 1.  # s a lead may drop out (the camera's flicker) and come back as the same one
+CUTIN_FLOOR = -0.15  # m/s^2
+CUTIN_FLOOR_RATE = 0.5  # m/s^3
+CUTIN_FLOOR_END = -3.5  # the softening is over
+CUTIN_SAFE_TTC = [4., 6.]  # s to collision: none / full softening
+CUTIN_SAFE_GAP = [0.5, 0.8]  # s behind the lead: none / full softening
+
+
+class NewLead:
+  """Whether the lead is another car than the last one: none for longer than LEAD_GONE before, or CUTIN_JUMP nearer"""
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.last_d = None
+    self.gone = 0.
+
+  def update(self, d):
+    if d is None:
+      self.gone += self.dt
+      if self.gone > LEAD_GONE:
+        self.last_d = None
+      return False
+    new = self.last_d is None or self.last_d - d > CUTIN_JUMP
+    self.last_d, self.gone = d, 0.
+    return new
+
+
+class CutInSoftening:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.floor = None  # the MPC's braking allowed, while softening
+    self.new_lead = NewLead(dt)
+
+  def reset(self):
+    self.floor = None
+    self.new_lead.reset()
+
+  def update(self, a_mpc, mpc_lead, v_ego, lead):
+    """The MPC's request, its braking softened for a new lead"""
+    d = lead.dRel if lead.present else None
+    if self.new_lead.update(d):
+      self.floor = CUTIN_FLOOR
+    elif self.floor is not None:
+      self.floor -= CUTIN_FLOOR_RATE * self.dt
+      if self.floor < CUTIN_FLOOR_END:
+        self.floor = None
+    if self.floor is None or d is None or not mpc_lead or a_mpc >= self.floor:
+      return a_mpc
+    closing = v_ego - lead.vLead
+    ttc = d / closing if closing > 0.1 else float('inf')
+    safe = min(float(np.interp(ttc, CUTIN_SAFE_TTC, [0., 1.])), float(np.interp(d / max(v_ego, 1.), CUTIN_SAFE_GAP, [0., 1.])))
+    return a_mpc + safe * (self.floor - a_mpc)
+
+
+# Closing glide, the Mazda's. At highway speed, a lead the car is closing in on, e.g. a slowing jam ahead, caps the
+# request at the gentle slowdown that would match its speed by the time the gap is down to the bar's,
+# CLOSING_MARGIN x closing^2 / (2 x room): far off that's no gas, a glide, nearer a light brake, instead of the MPC's
+# late and firmer one. The closing speed is filtered, with hysteresis and a hold, as the camera's lead speed is noisy
+CLOSING_SPEED_BP, CLOSING_SPEED_W = [35 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS], [0., 1.]
+CLOSING_ON, CLOSING_OFF = 1.0, 0.3  # m/s closing
+CLOSING_HOLD = 2.  # s it stays on at least
+CLOSING_MARGIN = 1.5
+CLOSING_MIN_ROOM = 5.  # m
+CLOSING_FLOOR = -1.0  # m/s^2, harder is the MPC's and the model's
+CLOSING_STOP_DISTANCE = 4.  # m
+CLOSING_RATE_DOWN, CLOSING_RATE_UP = 0.6, 0.3  # m/s^3
+CLOSING_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
+
+
+class ClosingGlide:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.closing = FirstOrderFilter(0., 1., dt)
+    self.on_time = 0.
+    self.on = False
+    self.cap = None  # m/s^2, None while it isn't capping
+    self.new_lead = NewLead(dt)
+
+  def reset(self):
+    self.closing.x = 0.
+    self.on = False
+    self.on_time = 0.
+    self.cap = None
+    self.new_lead.reset()
+
+  def update(self, v_ego, lead, t_follow, a_now):
+    """The cap on the request, None for none. a_now: the request it starts from"""
+    d = lead.dRel if lead.present else None
+    if self.new_lead.update(d):
+      self.closing.x = v_ego - lead.vLead  # a new lead starts from its own speed
+    elif d is not None:
+      self.closing.update(v_ego - lead.vLead)
+
+    w = float(np.interp(v_ego, CLOSING_SPEED_BP, CLOSING_SPEED_W))
+    if d is None or w == 0.:
+      self.on = False
+    elif not self.on and self.closing.x > CLOSING_ON:
+      self.on, self.on_time = True, 0.
+    elif self.on:
+      self.on_time += self.dt
+      if self.closing.x < CLOSING_OFF and self.on_time >= CLOSING_HOLD:
+        self.on = False
+
+    if self.on:
+      closing = max(self.closing.x, 0.)
+      room = max(d - (t_follow * lead.vLead + CLOSING_STOP_DISTANCE), CLOSING_MIN_ROOM)
+      target = min(w * max(-CLOSING_MARGIN * closing ** 2 / (2 * room), CLOSING_FLOOR), 0.)
+      start = min(a_now, CLOSING_RELEASE) if self.cap is None else self.cap
+      self.cap = float(np.clip(target, start - CLOSING_RATE_DOWN * self.dt, start + CLOSING_RATE_UP * self.dt))
+    elif self.cap is not None:
+      self.cap += CLOSING_RATE_UP * self.dt
+      if self.cap >= CLOSING_RELEASE:
+        self.cap = None
+    return self.cap
+
+
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
                         glided_accel: float) -> str:
-  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model"""
+  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, 3 the closing glide"""
+  if chosen == 3:
+    return "closing"
   if chosen == 0:
     return "lead" if mpc_lead else "cruise"
   if chosen == 1:

@@ -1,0 +1,108 @@
+import itertools
+from types import SimpleNamespace
+
+from openpilot.common.constants import CV
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
+  ClosingGlide, CutInSoftening
+
+MPH = CV.MPH_TO_MS
+NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
+
+
+def lead(d: float, v: float):
+  return SimpleNamespace(present=True, dRel=d, vLead=v)
+
+
+class TestCutInSoftening:
+  def follow(self, soft: CutInSoftening, d: float, v_lead: float, seconds: float = 3.) -> None:
+    for _ in range(round(seconds / DT_MDL)):
+      soft.update(0., True, v_lead, lead(d, v_lead))
+
+  def test_pulling_away_lets_go(self):
+    soft = CutInSoftening()
+    self.follow(soft, 60., 25.)
+    v = 25.
+    out = soft.update(-0.8, True, v, lead(25., v + 2.))  # cut in at 1 s, pulling away
+    assert abs(out - CUTIN_FLOOR) < 1e-9
+
+  def test_braking_builds_up(self):
+    soft = CutInSoftening()
+    self.follow(soft, 60., 25.)
+    v = 25.
+    outs = [soft.update(-1.5, True, v, lead(30. - i * DT_MDL, v - 1.)) for i in range(round(2. / DT_MDL))]  # closing 1 m/s
+    assert abs(outs[0] - CUTIN_FLOOR) < 1e-9
+    assert abs(outs[-1] - (CUTIN_FLOOR - CUTIN_FLOOR_RATE * (len(outs) - 1) * DT_MDL)) < 1e-6
+    assert all(b <= a + 1e-9 for a, b in itertools.pairwise(outs))
+
+  def test_close_or_fast_brakes_at_once(self):
+    v = 25.
+    for d, v_lead in ((10., v - 1.), (40., v - 12.)):  # 0.4 s behind; 3.3 s to collision
+      soft = CutInSoftening()
+      self.follow(soft, 60., 25.)
+      assert soft.update(-2.0, True, v, lead(d, v_lead)) == -2.0
+
+  def test_same_lead_is_left_alone(self):
+    soft = CutInSoftening()
+    self.follow(soft, 30., 20.)
+    for _ in range(round(10. / DT_MDL)):
+      soft.update(0., True, 20., lead(30., 20.))
+    assert soft.update(-1.0, True, 20., lead(29.5, 18.)) == -1.0
+
+  def test_flicker_is_the_same_lead(self):
+    soft = CutInSoftening()
+    self.follow(soft, 30., 20., seconds=10.)
+    for _ in range(round(0.5 / DT_MDL)):
+      soft.update(0., False, 20., NO_LEAD)
+    assert soft.update(-1.0, True, 20., lead(29., 18.)) == -1.0  # back after 0.5 s: no softening
+
+  def test_only_the_mpc_for_a_lead(self):
+    soft = CutInSoftening()
+    self.follow(soft, 60., 25.)
+    assert soft.update(-0.8, False, 25., lead(25., 27.)) == -0.8
+
+
+class TestClosingGlide:
+  def run(self, glide: ClosingGlide, seconds: float, v: float, d0: float, v_lead: float, a_now: float = 0.3) -> list:
+    caps = []
+    d = d0
+    for _ in range(round(seconds / DT_MDL)):
+      caps.append(glide.update(v, lead(d, v_lead), 1.4, a_now))
+      d -= (v - v_lead) * DT_MDL
+    return caps
+
+  def test_glides_then_brakes_gently(self):
+    v = 70 * MPH
+    caps = self.run(ClosingGlide(), 8., v, 110., v - 3.)
+    assert caps[0] is not None and caps[0] <= 0.3  # no more than the gas it had
+    assert max(c for c in caps[40:]) <= 0.  # no gas once it's on
+    assert CLOSING_FLOOR <= min(caps) < -0.1  # a gentle brake as the room runs out
+    steps = [b - a for a, b in itertools.pairwise(caps)]
+    assert min(steps) >= -CLOSING_RATE_DOWN * DT_MDL - 1e-9
+
+  def test_not_in_town(self):
+    v = 30 * MPH
+    assert set(self.run(ClosingGlide(), 3., v, 50., v - 3.)) == {None}
+
+  def test_not_for_a_lead_at_the_same_speed(self):
+    v = 70 * MPH
+    assert set(self.run(ClosingGlide(), 5., v, 60., v - 0.2)) == {None}
+
+  def test_noisy_closing_doesnt_flap(self):
+    glide = ClosingGlide()
+    v = 70 * MPH
+    caps = []
+    for i in range(round(10. / DT_MDL)):
+      noise = 1.2 if (i // 10) % 2 else -0.2  # the camera's lead speed jumping around a closing of 0.5 m/s
+      caps.append(glide.update(v, lead(80., v - 0.5 - noise), 1.4, 0.3))
+    on = [c is not None for c in caps]
+    assert sum(a != b for a, b in itertools.pairwise(on)) <= 2
+
+  def test_lets_go_gradually(self):
+    glide = ClosingGlide()
+    v = 70 * MPH
+    self.run(glide, 6., v, 90., v - 3.)
+    caps = self.run(glide, 6., v, 60., v + 1.)  # the lead speeds up
+    released = [c for c in caps if c is not None]
+    assert all(b >= a for a, b in itertools.pairwise(released))
+    assert caps[-1] is None

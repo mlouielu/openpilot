@@ -1,3 +1,4 @@
+import itertools
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,7 +7,6 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import PULL_CLEAR_TIME, PULL_W_RISE, SetSpeedBlend, SetSpeedPull, longitudinal_source, \
   stock_cruise_accel, stock_overspeed_accel
-import itertools
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
