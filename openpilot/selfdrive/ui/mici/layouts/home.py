@@ -13,6 +13,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment, TextAlignmentVertical
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.common.version import RELEASE_BRANCHES
+from openpilot.selfdrive.ui.mici.widgets.police_rec import PoliceRecPill
 
 HEAD_BUTTON_FONT_SIZE = 40
 HOME_PADDING = 8
@@ -143,6 +144,7 @@ class MiciHomeLayout(Widget):
     self._body_icon = IconWidget("icons_mici/body.png", (54, 37))
 
     self._alerts_pill = AlertsPill()
+    self._police_rec = PoliceRecPill(size=(124, 52))
 
     self._status_bar_layout = HBoxLayout([
       IconWidget("icons_mici/settings.png", (48, 48), opacity=0.9),
@@ -188,6 +190,8 @@ class MiciHomeLayout(Widget):
     self._alerts_pill.set_alert_count_callback(alert_count_callback, alert_icon_callback)
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
+    if rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._police_rec.rect):
+      return
     if mouse_pos.x - self.rect.x > self.rect.width - ALERTS_ZONE_WIDTH:
       if self._on_alerts_click and self._alert_count_callback and self._alert_count_callback() > 0:
         self._on_alerts_click()
@@ -276,6 +280,9 @@ class MiciHomeLayout(Widget):
     self._alerts_pill.set_position(self.rect.x + self.rect.width - self._alerts_pill.rect.width - HOME_PADDING,
                                    self.rect.y + self.rect.height - self._alerts_pill.rect.height)
     self._alerts_pill.render()
+
+    self._police_rec.set_position(self._alerts_pill.rect.x - self._police_rec.rect.width - 12, self._alerts_pill.rect.y)
+    self._police_rec.render()
 
     # status icons fade in one after another, alerts pill last
     if self._wake_start is not None:
