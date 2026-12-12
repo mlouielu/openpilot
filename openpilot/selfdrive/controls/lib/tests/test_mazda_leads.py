@@ -73,7 +73,7 @@ class TestClosingGlide:
 
   def test_glides_then_brakes_gently(self):
     v = 70 * MPH
-    caps = self.run(ClosingGlide(), 8., v, 110., v - 3.)
+    caps = self.run(ClosingGlide(), 8., v, 90., v - 3.)  # room to the bar's gap gone in ~15 s
     assert caps[0] is not None and caps[0] <= 0.3  # no more than the gas it had
     assert max(c for c in caps[40:]) <= 0.  # no gas once it's on
     assert CLOSING_FLOOR <= min(caps) < -0.1  # a gentle brake as the room runs out
@@ -97,6 +97,13 @@ class TestClosingGlide:
       caps.append(glide.update(v, lead(80., v - 0.5 - noise), 1.4, 0.3))
     on = [c is not None for c in caps]
     assert sum(a != b for a, b in itertools.pairwise(on)) <= 2
+
+  def test_not_for_a_far_lead_at_about_our_speed(self):
+    # 4 s ahead, the camera's estimate of its speed jumping from our own to 3 m/s slower: plenty of room
+    glide = ClosingGlide()
+    v = 55 * MPH
+    caps = [glide.update(v, lead(4. * v, v - (3. if (i // 10) % 2 else 0.)), 1.4, 0.3) for i in range(round(20. / DT_MDL))]
+    assert set(caps) == {None}
 
   def test_lets_go_gradually(self):
     glide = ClosingGlide()

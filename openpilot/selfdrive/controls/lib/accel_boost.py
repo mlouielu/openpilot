@@ -276,6 +276,10 @@ class CutInSoftening:
 # late and firmer one. The closing speed is filtered, with hysteresis and a hold, as the camera's lead speed is noisy
 CLOSING_SPEED_BP, CLOSING_SPEED_W = [35 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS], [0., 1.]
 CLOSING_ON, CLOSING_OFF = 1.0, 0.3  # m/s closing
+# and only once the room to the bar's gap runs out soon at that closing: a lead 4 s ahead at about our speed, the
+# camera's estimate of its speed jumping +-2 m/s, shouldn't hold the gas off against the set-speed pull
+CLOSING_TIME_ON, CLOSING_TIME_OFF = 20., 30.  # s to use up the room
+CLOSING_TAU = 2.  # s, the closing speed's filter
 CLOSING_HOLD = 2.  # s it stays on at least
 CLOSING_MARGIN = 1.5
 CLOSING_MIN_ROOM = 5.  # m
@@ -288,7 +292,7 @@ CLOSING_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to t
 class ClosingGlide:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
-    self.closing = FirstOrderFilter(0., 1., dt)
+    self.closing = FirstOrderFilter(0., CLOSING_TAU, dt)
     self.on_time = 0.
     self.on = False
     self.cap = None  # m/s^2, None while it isn't capping
@@ -310,18 +314,19 @@ class ClosingGlide:
       self.closing.update(v_ego - lead.vLead)
 
     w = float(np.interp(v_ego, CLOSING_SPEED_BP, CLOSING_SPEED_W))
+    room = max(d - (t_follow * lead.vLead + CLOSING_STOP_DISTANCE), CLOSING_MIN_ROOM) if d is not None else 0.
+    closing = max(self.closing.x, 0.)
+    time_left = room / closing if closing > 0.1 else float('inf')
     if d is None or w == 0.:
       self.on = False
-    elif not self.on and self.closing.x > CLOSING_ON:
+    elif not self.on and self.closing.x > CLOSING_ON and time_left < CLOSING_TIME_ON:
       self.on, self.on_time = True, 0.
     elif self.on:
       self.on_time += self.dt
-      if self.closing.x < CLOSING_OFF and self.on_time >= CLOSING_HOLD:
+      if (self.closing.x < CLOSING_OFF or time_left > CLOSING_TIME_OFF) and self.on_time >= CLOSING_HOLD:
         self.on = False
 
     if self.on:
-      closing = max(self.closing.x, 0.)
-      room = max(d - (t_follow * lead.vLead + CLOSING_STOP_DISTANCE), CLOSING_MIN_ROOM)
       target = min(w * max(-CLOSING_MARGIN * closing ** 2 / (2 * room), CLOSING_FLOOR), 0.)
       start = min(a_now, CLOSING_RELEASE) if self.cap is None else self.cap
       self.cap = float(np.clip(target, start - CLOSING_RATE_DOWN * self.dt, start + CLOSING_RATE_UP * self.dt))
