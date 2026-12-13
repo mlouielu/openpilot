@@ -25,14 +25,14 @@ class TestCutInSoftening:
     soft = CutInSoftening()
     self.follow(soft, 60., 25.)
     v = 25.
-    out = soft.update(-0.8, True, v, lead(25., v + 2.))  # cut in at 1 s, pulling away
+    out = soft.update(-0.8, True, v, lead(35., v + 2.))  # cut in at 1.4 s, pulling away
     assert abs(out - CUTIN_FLOOR) < 1e-9
 
   def test_braking_builds_up(self):
     soft = CutInSoftening()
     self.follow(soft, 60., 25.)
     v = 25.
-    outs = [soft.update(-1.5, True, v, lead(30. - i * DT_MDL, v - 1.)) for i in range(round(2. / DT_MDL))]  # closing 1 m/s
+    outs = [soft.update(-1.5, True, v, lead(36. - i * DT_MDL, v - 1.)) for i in range(round(2. / DT_MDL))]  # closing 1 m/s
     assert abs(outs[0] - CUTIN_FLOOR) < 1e-9
     assert abs(outs[-1] - (CUTIN_FLOOR - CUTIN_FLOOR_RATE * (len(outs) - 1) * DT_MDL)) < 1e-6
     assert all(b <= a + 1e-9 for a, b in itertools.pairwise(outs))
@@ -41,7 +41,7 @@ class TestCutInSoftening:
     soft = CutInSoftening()
     self.follow(soft, 60., 25.)
     v = 25.
-    outs = [soft.update(-0.7, True, v, lead(25. + i * DT_MDL, v + 1.)) for i in range(round(4. / DT_MDL))]
+    outs = [soft.update(-0.7, True, v, lead(35. + i * DT_MDL, v + 1.)) for i in range(round(4. / DT_MDL))]
     assert max(abs(o - CUTIN_FLOOR) for o in outs) < 1e-9  # still -0.15 after 4 s, the gap opening
 
   def test_close_or_fast_brakes_at_once(self):

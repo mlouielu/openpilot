@@ -249,8 +249,8 @@ LEAD_GONE = 1.  # s a lead may drop out (the camera's flicker) and come back as 
 CUTIN_FLOOR = -0.15  # m/s^2
 CUTIN_FLOOR_RATE = 0.5  # m/s^3
 CUTIN_FLOOR_END = -3.5  # the softening is over
-CUTIN_SAFE_TTC = [4., 6.]  # s to collision: none / full softening
-CUTIN_SAFE_GAP = [0.5, 0.8]  # s behind the lead: none / full softening
+CUTIN_SAFE_TTC = [5., 8.]  # s to collision: none / full softening
+CUTIN_SAFE_GAP = [0.8, 1.2]  # s behind the lead: none / full softening (0.5-0.8 let a freeway cut-in close to 0.7 s)
 
 
 class NewLead:
