@@ -78,21 +78,33 @@ GLIDE_OVER_V = [-0.01, -0.10, -0.17, -0.34, -0.50]
 # that tolerance is for descents: off them, on the flat or uphill, the speed carried over from one coasts on at 1-2 mph
 # over, so there being over the set speed counts double: 1 mph over asks for stock's 2 mph
 GLIDE_GRADE_BP, GLIDE_OVER_SCALE = [-0.02, -0.005], [1.0, 2.0]
+# on a steep descent stock's request comes too late and too small: the car barely answers -0.1 to -0.25 there, and
+# carried 3-5 mph over on 5-10% (drives 8, 9). Down a steep one it's firmer, -0.5 at 2 mph over
+GLIDE_STEEP_GRADE_BP, GLIDE_STEEP_W = [-0.06, -0.03], [1.0, 0.0]
+GLIDE_STEEP_BP = [x * CV.MPH_TO_MS for x in (0.5, 1.0, 2.0)]
+GLIDE_STEEP_V = [-0.01, -0.2, -0.5]
 
 
 def stock_overspeed_accel(v_ego: float, v_cruise: float, grade: float | None = None) -> float:
-  """What the stock MRCC asks for this far over the set speed, on a descent; tighter off one. None: stock's"""
+  """What the stock MRCC asks for this far over the set speed, on a descent; tighter off one, firmer down a steep one.
+  None: stock's"""
+  over = v_ego - v_cruise
   scale = 1.0 if grade is None else float(np.interp(grade, GLIDE_GRADE_BP, GLIDE_OVER_SCALE))
-  return float(np.interp((v_ego - v_cruise) * scale, GLIDE_OVER_BP, GLIDE_OVER_V))
+  stock = float(np.interp(over * scale, GLIDE_OVER_BP, GLIDE_OVER_V))
+  if grade is None:
+    return stock
+  w = float(np.interp(grade, GLIDE_STEEP_GRADE_BP, GLIDE_STEEP_W))
+  return stock + w * min(float(np.interp(over, GLIDE_STEEP_BP, GLIDE_STEEP_V)) - stock, 0.)
 
 
 def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0., catch_up: float = 0.) -> float:
   """What the stock MRCC asks for this far under the set speed, at this speed and grade, plus the catch-up"""
   gap = v_cruise - v_ego
+  pull_gap = gap - float(np.interp(grade, DOWNHILL_EARLY_GRADE_BP, DOWNHILL_EARLY_GAP))
   uphill = np.interp(gap, UPHILL_GAP_BP, [np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_NEAR_V),
                                           np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_FAR_V)])
   downhill = np.interp(grade, DOWNHILL_GRADE_BP, DOWNHILL_CAP_V)
-  return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)) + catch_up, float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
+  return min(float(np.interp(pull_gap, PULL_GAP_BP, PULL_GAP_V)) + catch_up, float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
              float(uphill), float(downhill))
 
 
@@ -135,6 +147,8 @@ UPHILL_CAP_FAR_V = [3.0, 0.60, 0.50, 0.45]  # 10+ mph under it
 UPHILL_GAP_BP = [4 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS]
 # downhill gravity speeds the car up anyway: no more than stock's p75 on a -2 to -4% descent (+0.39-0.52)
 DOWNHILL_GRADE_BP, DOWNHILL_CAP_V = [-0.03, -0.015], [0.40, 3.0]
+# and gravity carries the car on past the set speed: down a descent the pull lets go this much under it
+DOWNHILL_EARLY_GRADE_BP, DOWNHILL_EARLY_GAP = [-0.03, -0.015], [1.0 * CV.MPH_TO_MS, 0.]
 
 # The grade, from the calibrated pitch in carControl.orientationNED. It reads ~2.7% steeper than the road's, measured
 # against the car's accelerometer over 8 routes (the camera's calibration isn't level with gravity); the offset is

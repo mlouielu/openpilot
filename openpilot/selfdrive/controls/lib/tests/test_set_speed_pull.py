@@ -178,6 +178,21 @@ class TestSetSpeedPull:
     assert abs(SetSpeedPull.glide(-0.5, 56.25 * MPH, vc, grade=0.) - stock_overspeed_accel(57.5 * MPH, vc)) < 1e-9  # flat: double
     assert SetSpeedPull.glide(-0.5, 56.5 * MPH, vc, grade=0.) < SetSpeedPull.glide(-0.5, 56.5 * MPH, vc, grade=-0.03)
 
+  def test_steep_descent_glides_firmer(self):
+    vc = 55 * MPH
+    stock = stock_overspeed_accel(57 * MPH, vc, -0.03)
+    assert SetSpeedPull.glide(-0.5, 57 * MPH, vc, grade=-0.03) == stock  # a moderate descent: stock's
+    assert abs(SetSpeedPull.glide(-0.5, 57 * MPH, vc, grade=-0.07) + 0.5) < 1e-6  # steep, 2 mph over: brakes
+    assert SetSpeedPull.glide(-0.5, 56 * MPH, vc, grade=-0.07) < stock_overspeed_accel(56 * MPH, vc, -0.03)
+    assert SetSpeedPull.glide(-0.5, 55.4 * MPH, vc, grade=-0.07) > -0.02  # just over: still glides
+
+
+  def test_descent_lets_go_under_the_set_speed(self):
+    vc = 55 * MPH
+    assert stock_cruise_accel(54 * MPH, vc, -0.04) == 0.  # 1 mph under on a descent: gravity does the rest
+    assert stock_cruise_accel(54 * MPH, vc, -0.01) == stock_cruise_accel(54 * MPH, vc) > 0.15  # a gentle slope: as on the flat
+    assert stock_cruise_accel(50 * MPH, vc, -0.04) > 0.3  # far under: still pulls (to the downhill cap)
+
   def test_catch_up(self):
     cu = CatchUp()
     v, vc = 54 * MPH, 55 * MPH
