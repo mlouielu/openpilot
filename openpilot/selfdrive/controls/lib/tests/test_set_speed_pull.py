@@ -96,7 +96,7 @@ class TestSetSpeedPull:
   def test_lead(self):
     v, vc = 40 * MPH, 55 * MPH
     assert run(pulling(), 1., 0.1, v, vc, lead_d=2.0 * v)[-1] == 0.1  # near: the MPC's to follow
-    assert abs(run(pulling(), 1., 0.1, v, vc, lead_d=5.0 * v)[-1] - stock_cruise_accel(v, vc)) < 1e-6  # far
+    assert abs(run(pulling(), 1., 0.1, v, vc, lead_d=6.0 * v)[-1] - stock_cruise_accel(v, vc)) < 1e-6  # far
 
   def test_never_above_cruise(self):
     assert run(pulling(), 1., 0.0, 30 * MPH, 55 * MPH, a_cruise=0.3)[-1] == 0.3
@@ -114,6 +114,15 @@ class TestSetSpeedPull:
     assert abs(out[-1] - 0.2) < 1e-6  # ... to the MPC's, nearer than the stock curve (a lead at the bar)
     assert abs(blend.update(0.05, 2.0, v, vc, 2.0, model(v)) - stock_cruise_accel(v, vc)) < 1e-6  # no lead: the stock curve
     assert abs(blend.update(0.6, 2.0, v, vc, 0.0, model(v))) < 1e-9  # the model's hanging back doesn't count, nor its gas
+
+  def test_blend_following_ignores_the_models_hang_back(self):
+    v, vc = 50 * MPH, 55 * MPH
+    blend = SetSpeedBlend()
+    for _ in range(round(6. / DT_MDL)):
+      blend.update(0.05, 2.0, v, vc, 0.1, model(v), following=True)
+    hang_back = [blend.update(-0.25, 2.0, v, vc, 0.1, model(v, -0.25), following=True) for _ in range(round(3. / DT_MDL))]
+    assert min(hang_back) > 0.09  # the MPC's, not the model's -0.25
+    assert abs(blend.update(-0.7, 2.0, v, vc, 0.1, model(v, -0.7), following=True) + 0.7) < 1e-9  # firm braking counts
 
   def test_blend_leaves_slowdowns_to_the_model(self):
     v, vc = 40 * MPH, 55 * MPH

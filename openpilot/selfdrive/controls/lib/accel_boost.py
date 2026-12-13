@@ -57,7 +57,7 @@ PULL_SPEED_BP = [x * CV.MPH_TO_MS for x in (10., 25., 35., 45., 55., 70.)]
 PULL_SPEED_V = [1.46, 1.05, 0.83, 0.64, 0.57, 0.53]
 PULL_SLOWDOWN_HORIZON = 5.  # s of the model's planned speed
 PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W = [0.7, 2.0], [1., 0.]  # m/s the plan slows within the horizon
-PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W = [2.5, 4.0], [0., 1.]  # s to the lead
+PULL_LEAD_GAP_BP, PULL_LEAD_GAP_W = [3.5, 5.5], [0., 1.]  # s to the lead: gone before the model's ~3 s (follow_sim)
 PULL_BRAKE_BP, PULL_BRAKE_W = [-0.4, -0.15], [0., 1.]  # m/s^2 the model asks for
 PULL_HARD_DROP = 3.  # m/s planned slowdown, or
 PULL_HARD_BRAKE = -0.5  # m/s^2 model request: let go at once
@@ -193,11 +193,11 @@ class SetSpeedPull:
     """The cruise request over the set speed, no harder than the stock MRCC's"""
     return max(a_cruise, stock_overspeed_accel(v_ego, v_cruise, grade)) if v_ego > v_cruise else a_cruise
 
-  def _update_weight(self, output_a_target_e2e, v_ego, model, w_lead=1.0):
+  def _update_weight(self, output_a_target_e2e, v_ego, model, w_lead=1.0, drop_bp=PULL_PLAN_DROP_BP, brake_bp=PULL_BRAKE_BP):
     drop = planned_drop(v_ego, model)
     stop = model.action.shouldStop
-    w_plan = float(np.interp(drop, PULL_PLAN_DROP_BP, PULL_PLAN_DROP_W))
-    w_brake = float(np.interp(output_a_target_e2e, PULL_BRAKE_BP, PULL_BRAKE_W))
+    w_plan = float(np.interp(drop, drop_bp, PULL_PLAN_DROP_W))
+    w_brake = float(np.interp(output_a_target_e2e, brake_bp, PULL_BRAKE_W))
     w_plan = min(w_plan, float(np.interp(planned_lat_accel(model), PULL_CURVE_BP, PULL_CURVE_W)))  # a curve: the model's
 
     self.clear_time = 0.0 if stop or min(w_plan, w_brake) < PULL_SLOWDOWN_W else self.clear_time + self.dt
@@ -215,14 +215,24 @@ class SetSpeedPull:
     return output_a_target_e2e + self.w * max(target - output_a_target_e2e, 0.0)
 
 
+BLEND_FOLLOW_DROP_BP = [2.0, 3.5]  # m/s the plan slows within 5 s, following
+BLEND_FOLLOW_BRAKE_BP = [-0.8, -0.45]  # m/s^2 the model asks for, following
+BLEND_FOLLOW_MARGIN = 0.3  # s over the bar's gap: following
+
+
 class SetSpeedBlend(SetSpeedPull):
   """Blended, the Mazda's other way: the MPC (leads, at the bar's following time) and cruise (the stock curve under
   the set speed) drive, and the model's request takes over only as far as it plans a slowdown, with the pull's weight
   without its lead fade, so the model's own distance to a lead doesn't count:
     acc = min(mpc, cruise target)
     request = acc - (1 - w) * max(acc - model, 0)"""
-  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model, grade=0., catch_up=0.):
-    self._update_weight(output_a_target_e2e, v_ego, model)
+  def update(self, output_a_target_e2e, a_cruise, v_ego, v_cruise, a_mpc, model, grade=0., catch_up=0., following=False):
+    """following: a lead ahead beyond the bar's gap, the MPC's to follow: the model hanging back to its own ~3 s
+    (-0.2 to -0.3, its plan ~1.3 m/s down) isn't a slowdown then, only firm braking or a big planned drop is"""
+    if following:
+      self._update_weight(output_a_target_e2e, v_ego, model, drop_bp=BLEND_FOLLOW_DROP_BP, brake_bp=BLEND_FOLLOW_BRAKE_BP)
+    else:
+      self._update_weight(output_a_target_e2e, v_ego, model)
     target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up)) if v_ego < v_cruise else a_cruise
     acc = min(a_mpc, target)
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
@@ -330,10 +340,10 @@ class LeadSmoothing:
 # CLOSING_MARGIN x closing^2 / (2 x room): far off that's no gas, a glide, nearer a light brake, instead of the MPC's
 # late and firmer one. The closing speed is filtered, with hysteresis and a hold, as the camera's lead speed is noisy
 CLOSING_SPEED_BP, CLOSING_SPEED_W = [35 * CV.MPH_TO_MS, 45 * CV.MPH_TO_MS], [0., 1.]
-CLOSING_ON, CLOSING_OFF = 1.0, 0.3  # m/s closing
+CLOSING_ON, CLOSING_OFF = 1.5, 0.3  # m/s closing
 # and only once the room to the bar's gap runs out soon at that closing: a lead 4 s ahead at about our speed, the
 # camera's estimate of its speed jumping +-2 m/s, shouldn't hold the gas off against the set-speed pull
-CLOSING_TIME_ON, CLOSING_TIME_OFF = 20., 30.  # s to use up the room
+CLOSING_TIME_ON, CLOSING_TIME_OFF = 12., 20.  # s to use up the room
 CLOSING_TAU = 2.  # s, the closing speed's filter
 CLOSING_HOLD = 2.  # s it stays on at least
 CLOSING_MARGIN = 1.5

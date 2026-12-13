@@ -80,7 +80,7 @@ class TestClosingGlide:
 
   def test_glides_then_brakes_gently(self):
     v = 70 * MPH
-    caps = self.run(ClosingGlide(), 8., v, 90., v - 3.)  # room to the bar's gap gone in ~15 s
+    caps = self.run(ClosingGlide(), 8., v, 75., v - 3.)  # room to the bar's gap gone in ~10 s
     assert caps[0] is not None and caps[0] <= 0.3  # no more than the gas it had
     assert max(c for c in caps[40:]) <= 0.  # no gas once it's on
     assert CLOSING_FLOOR <= min(caps) < -0.1  # a gentle brake as the room runs out

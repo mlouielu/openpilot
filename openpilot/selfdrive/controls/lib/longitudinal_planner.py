@@ -7,9 +7,9 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, ClosingGlide, CurveLimit, \
-  CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, coast_accel, \
-  longitudinal_source
+from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, \
+  ClosingGlide, CurveLimit, CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, \
+  coast_accel, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -182,8 +182,10 @@ class LongitudinalPlanner:
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
       if blended:
+        lead = sm['radarState'].leadOne
+        following = lead.present and lead.dRel > ((t_follow if t_follow is not None else follow_time(4)) + BLEND_FOLLOW_MARGIN) * v_ego
         output_a_target_e2e = self.set_speed_blend.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
-                                                          output_a_target_mpc, sm['modelV2'], grade, catch_up)
+                                                          output_a_target_mpc, sm['modelV2'], grade, catch_up, following)
       else:
         lead = sm['radarState'].leadOne
         output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
