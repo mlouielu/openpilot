@@ -33,7 +33,7 @@ class TestCutInSoftening:
     soft = CutInSoftening()
     self.follow(soft, 60., 25.)
     v = 25.
-    outs = [soft.update(-1.5, True, v, lead(36. - i * DT_MDL, v - 1.)) for i in range(round(2. / DT_MDL))]  # closing 1 m/s
+    outs = [soft.update(-1.5, True, v, lead(36. - i * DT_MDL, v - 1.)) for i in range(round(1. / DT_MDL))]  # closing 1 m/s
     assert abs(outs[0] - CUTIN_FLOOR) < 1e-9
     assert abs(outs[-1] - (CUTIN_FLOOR - CUTIN_FLOOR_RATE * (len(outs) - 1) * DT_MDL)) < 1e-6
     assert all(b <= a + 1e-9 for a, b in itertools.pairwise(outs))
@@ -51,6 +51,17 @@ class TestCutInSoftening:
       soft = CutInSoftening()
       self.follow(soft, 60., 25.)
       assert soft.update(-2.0, True, v, lead(d, v_lead)) == -2.0
+
+  def test_softened_only_with_time_to_spare(self):
+    v = 25.
+    outs = []
+    for ttc in (7., 10., 14.):  # 35 m ahead, 1.4 s
+      soft = CutInSoftening()
+      self.follow(soft, 60., 25.)
+      outs.append(soft.update(-2.0, True, v, lead(35., v - 35. / ttc)))
+    assert outs[0] == -2.0  # under 8 s: as the MPC asks
+    assert CUTIN_FLOOR > outs[1] > -2.0  # partly
+    assert abs(outs[2] - CUTIN_FLOOR) < 1e-9  # over 12 s: all
 
   def test_same_lead_is_left_alone(self):
     soft = CutInSoftening()

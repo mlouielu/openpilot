@@ -279,9 +279,12 @@ CUTIN_JUMP_FRAC = 0.15  # ... and by this much of it, well over the camera's few
                         # lead braking hard in follow_sim)
 LEAD_GONE = 1.  # s a lead may drop out (the camera's flicker) and come back as the same one
 CUTIN_FLOOR = -0.15  # m/s^2
-CUTIN_FLOOR_RATE = 0.5  # m/s^3
+# exploit_sim: a cut-in 0.8-1.5 s ahead that then brakes at -2 to -4 crashed more than upstream with [5, 8] and 0.5,
+# the braking lost while softened not made up; [8, 12] and 1.0 crash as often as no softening and keep most of it
+# (a cut-in that doesn't brake peaks at -1.35, -1.23 before, -1.66 unsoftened). No drive (2-14) had one under 8 s
+CUTIN_FLOOR_RATE = 1.0  # m/s^3
 CUTIN_FLOOR_END = -3.5  # the softening is over
-CUTIN_SAFE_TTC = [5., 8.]  # s to collision: none / full softening
+CUTIN_SAFE_TTC = [8., 12.]  # s to collision: none / full softening
 CUTIN_SAFE_GAP = [0.8, 1.2]  # s behind the lead: none / full softening (0.5-0.8 let a freeway cut-in close to 0.7 s)
 
 
