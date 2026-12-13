@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  SetSpeedLowered, SetSpeedPull, coast_accel, longitudinal_source
+  SetSpeedLowered, SetSpeedPull, coast_accel, lead_braking, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -227,7 +227,8 @@ class LongitudinalPlanner:
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
     if self.smoother is not None:
-      self.output_a_target = self.smoother.update(float(self.output_a_target), v_ego, emergency=self.fcw)
+      self.output_a_target = self.smoother.update(float(self.output_a_target), v_ego,
+                                                  emergency=self.fcw or lead_braking(sm['radarState'].leadOne, v_ego))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

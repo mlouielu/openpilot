@@ -242,7 +242,9 @@ class SetSpeedBlend(SetSpeedPull):
 # the MPC brake at once, also when it's pulling away; the stock MRCC lets go of the gas or brakes gently. For a new
 # lead with time to spare, the MPC's braking starts at CUTIN_FLOOR and may grow by CUTIN_FLOOR_RATE per s; nearer
 # or closing fast (CUTIN_SAFE_TTC, CUTIN_SAFE_GAP) the softening fades out and it brakes as the MPC asks
-CUTIN_JUMP = 4.  # m the lead's distance drops in a frame: another car
+CUTIN_JUMP = 4.  # m the lead's distance drops in a frame: another car, ...
+CUTIN_JUMP_FRAC = 0.15  # ... and by this much of it, well over the camera's few % of noise (a false cut-in softened a
+                        # lead braking hard in follow_sim)
 LEAD_GONE = 1.  # s a lead may drop out (the camera's flicker) and come back as the same one
 CUTIN_FLOOR = -0.15  # m/s^2
 CUTIN_FLOOR_RATE = 0.5  # m/s^3
@@ -267,7 +269,7 @@ class NewLead:
       if self.gone > LEAD_GONE:
         self.last_d = None
       return False
-    new = self.last_d is None or self.last_d - d > CUTIN_JUMP
+    new = self.last_d is None or self.last_d - d > max(CUTIN_JUMP, CUTIN_JUMP_FRAC * self.last_d)
     self.last_d, self.gone = d, 0.
     return new
 
@@ -299,12 +301,32 @@ class CutInSoftening:
         self.floor -= CUTIN_FLOOR_RATE * self.dt
       if self.floor < CUTIN_FLOOR_END:
         self.floor = None
-    if self.floor is None or d is None or not mpc_lead or a_mpc >= self.floor:
+    if self.floor is None or d is None or not mpc_lead or a_mpc >= self.floor or lead_braking(lead, v_ego):
       return a_mpc
     closing = v_ego - lead.vLead
     ttc = d / closing if closing > 0.1 else float('inf')
     safe = min(float(np.interp(ttc, CUTIN_SAFE_TTC, [0., 1.])), float(np.interp(d / max(v_ego, 1.), CUTIN_SAFE_GAP, [0., 1.])))
     return a_mpc + safe * (self.floor - a_mpc)
+
+
+# Lead braking, the Mazda's: the model's estimate of the lead's accel (aLeadK) under this, or closing in on it
+# needing real braking (a stopped car, a jam's end), and the noise-calming
+# layers below (the lead speed filter, the gap dead band, lead smoothing, the output smoother) let go at once, so
+# none of them delays braking for a lead that really brakes (follow_sim: a lead braking at -4 from the bar's gap)
+LEAD_BRAKING = -1.0  # m/s^2
+LEAD_BRAKING_GAP = 8.  # s: a lead farther than this doesn't count
+
+
+LEAD_BRAKING_NEED = 0.7  # m/s^2: or closing in on it needs this much braking to stop before the stop distance
+LEAD_BRAKING_STOP = 4.  # m
+
+
+def lead_braking(lead, v_ego) -> bool:
+  if not (lead.present and lead.dRel < LEAD_BRAKING_GAP * max(v_ego, 1.)):
+    return False
+  closing = v_ego - lead.vLead
+  need = closing ** 2 / (2 * max(lead.dRel - LEAD_BRAKING_STOP, 0.5)) if closing > 0. else 0.
+  return bool(lead.aLeadK < LEAD_BRAKING or need > LEAD_BRAKING_NEED)
 
 
 # Lead speed filter, the Mazda's. The camera's estimate of a lead's speed jumps about +-1.5 m/s from second to second,
@@ -355,7 +377,8 @@ class LeadSpeedFilter:
     if d is None:
       return lead
     self.drop_time = self.drop_time + self.dt if lead.vLead < self.v - LEAD_SPEED_DROP else 0.
-    tau = LEAD_SPEED_FAST_TAU if self.drop_time >= LEAD_SPEED_DROP_TIME else LEAD_SPEED_TAU
+    fast = self.drop_time >= LEAD_SPEED_DROP_TIME or lead_braking(lead, v_ego)
+    tau = LEAD_SPEED_FAST_TAU if fast else LEAD_SPEED_TAU
     self.v += (lead.vLead - self.v) * self.dt / (tau + self.dt)
     return LeadView(lead, self.v, v_ego)
 
@@ -398,7 +421,7 @@ class GapDeadband:
       err = lead.dRel / v_ego - t_follow  # s behind the lead beyond the bar's time
       dv = lead.vLead - v_ego
       self.dv += (dv - self.dv) * self.dt / (DEADBAND_HOLD_TAU + self.dt)
-      if lead.dRel > (t_follow + DEADBAND_NEAR) * v_ego or a_mpc <= DEADBAND_FIRM:
+      if lead.dRel > (t_follow + DEADBAND_NEAR) * v_ego or a_mpc <= DEADBAND_FIRM or lead_braking(lead, v_ego):
         self.inside = False
       elif self.inside:
         self.inside = DEADBAND_GAP_OUT[0] < err < DEADBAND_GAP_OUT[1] and abs(self.dv) < DEADBAND_DV_OUT
@@ -406,7 +429,7 @@ class GapDeadband:
         self.inside = DEADBAND_GAP_IN[0] < err < DEADBAND_GAP_IN[1] and abs(self.dv) < DEADBAND_DV_IN
     if self.inside:
       self.w = min(self.w + self.dt / DEADBAND_IN_TIME, 1.)
-    elif a_mpc <= DEADBAND_FIRM:
+    elif a_mpc <= DEADBAND_FIRM or (lead.present and lead_braking(lead, v_ego)):
       self.w = 0.  # firm braking: at once
     else:
       self.w = max(self.w - self.dt / DEADBAND_OUT_TIME, 0.)
@@ -433,7 +456,7 @@ class LeadSmoothing:
     self.a = None
 
   def update(self, a_mpc, mpc_lead, v_ego, lead, t_follow):
-    room = lead.present and lead.dRel > (t_follow + LEAD_SMOOTH_MARGIN) * max(v_ego, 1.)
+    room = lead.present and lead.dRel > (t_follow + LEAD_SMOOTH_MARGIN) * max(v_ego, 1.) and not lead_braking(lead, v_ego)
     if not mpc_lead or not room or a_mpc <= LEAD_SMOOTH_FIRM or self.a is None:
       self.a = a_mpc
     else:

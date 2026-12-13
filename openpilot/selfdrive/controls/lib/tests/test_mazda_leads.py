@@ -6,14 +6,14 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, GapDeadband, LeadSmoothing, LeadSpeedFilter, OutputSmoother
+  ClosingGlide, CutInSoftening, GapDeadband, NewLead, lead_braking, LeadSmoothing, LeadSpeedFilter, OutputSmoother
 
 MPH = CV.MPH_TO_MS
-NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
+NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
 
 
-def lead(d: float, v: float):
-  return SimpleNamespace(present=True, dRel=d, vLead=v)
+def lead(d: float, v: float, a: float = 0.):
+  return SimpleNamespace(present=True, dRel=d, vLead=v, aLeadK=a)
 
 
 class TestCutInSoftening:
@@ -233,4 +233,32 @@ class TestGapDeadband:
   def test_far_lead_isnt_followed_yet(self):
     db = GapDeadband()
     assert self.hold(db, 0.3, 1.5)[-1] == 0.3
+
+
+class TestLeadBraking:
+  def test_by_the_models_accel_or_by_closing(self):
+    v = 25.
+    assert not lead_braking(lead(50., v), v)
+    assert lead_braking(lead(50., v, -1.5), v)  # the model sees it braking
+    assert lead_braking(lead(30., 0.), 15.)  # a stopped car 30 m ahead at 34 mph
+    assert not lead_braking(lead(50., v, -1.5), 5.)  # 10 s ahead at 11 mph: not yet
+
+  def test_the_noise_layers_let_go(self):
+    v, tf = 24., 1.4
+    db = GapDeadband()
+    for _ in range(round(2. / DT_MDL)):
+      db.update(0.1, True, v, lead((tf + 0.2) * v, v), tf)
+    assert db.update(-0.3, True, v, lead((tf + 0.2) * v, v, -2.), tf) == -0.3  # at once
+    soft = CutInSoftening()
+    for _ in range(round(3. / DT_MDL)):
+      soft.update(0., True, v, lead(60., v))
+    assert soft.update(-1.0, True, v, lead(30., v - 1., -2.5)) == -1.0  # a cut-in braking: not softened
+
+
+class TestNewLead:
+  def test_noise_isnt_a_new_car(self):
+    nl = NewLead()
+    nl.update(60.)
+    assert not nl.update(55.)  # 5 m at 60 m: the camera's noise
+    assert nl.update(30.)  # half as near: another car
 
