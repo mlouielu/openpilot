@@ -6,8 +6,8 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, \
-  longitudinal_source, path_lat_accel, plan_implied_accel
+  PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, \
+  CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -128,8 +128,10 @@ class TestPlanBrake:
 
   def test_gentle_brakes_evenly_to_where_the_plan_gets(self):
     pb, v = PlanBrake(), 12.
-    assert abs(settle(pb, v, plan(v, 0.), GENTLE) + 1.2) < 0.05  # stopped 60 m on: 1.2 even
-    assert abs(settle(pb, v, plan(v, 5.), GENTLE) + 0.7) < 0.05  # once braking, it keeps on down to 0.5
+    share = np.interp(1.2, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V)
+    assert abs(settle(pb, v, plan(v, 0.), GENTLE) + share * 1.2) < 0.05  # stopped 60 m on: 1.2 even, a share of it
+    assert abs(settle(pb, v, plan(v, 5.), GENTLE) + PLAN_BRAKE_GLIDE_SHARE_V[0] * 0.7) < 0.05  # once braking, it keeps on
+    assert abs(settle(PlanBrake(), v, plan(v, 0., over=3.), GENTLE) - PLAN_BRAKE_FLOOR) < 1e-9  # a near stop: all of it
 
   def test_gentle_lets_go_when_the_plan_clears(self):
     pb, v = PlanBrake(), 12.
@@ -139,4 +141,6 @@ class TestPlanBrake:
 
   def test_not_at_a_crawl(self):
     assert settle(PlanBrake(), 2.5, plan(2.5, 0.), STANDARD) is None  # the model's own stop and the MPC's
+    assert settle(PlanBrake(), 2.5, plan(2.5, 0.), GENTLE) is not None  # gentle brakes on to the end, ...
+    assert settle(PlanBrake(), 0.8, plan(0.8, 0.), GENTLE) is None  # ... but for the last crawl
 
