@@ -8,7 +8,8 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CurveLimit, \
-  CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, longitudinal_source
+  CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, coast_accel, \
+  longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -53,7 +54,7 @@ class LongitudinalPlanner:
     self.lead_smoothing = LeadSmoothing() if mazda_long else None
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
-    self.set_lowered = SetSpeedLowered()  # and slows at once when the driver lowers the set speed
+    self.set_lowered = SetSpeedLowered()  # and coasts when the driver lowers the set speed
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
     self.grade = GradeEstimate()  # uphill, the set-speed pull and blend ask for no more than its stock MRCC
@@ -161,10 +162,13 @@ class LongitudinalPlanner:
       lead_near = lead.present and lead.dRel < CATCHUP_LEAD_GAP * v_ego
       weight = (self.set_speed_blend if self.blended else self.set_speed_pull).w  # last cycle's: no slowdown
       catch_up = self.catch_up.update(v_ego, v_cruise, weight >= 0.5 and not lead_near and not sm['controlsState'].forceDecel)
-      set_lowered = self.set_lowered.update(v_cruise, v_ego)
-      if not sm['controlsState'].forceDecel and not set_lowered:
-        # the Mazda glides over the set speed like its stock MRCC, on a descent, unless the driver just lowered it
-        self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise, grade)
+      if not sm['controlsState'].forceDecel:
+        if self.set_lowered.update(v_cruise, v_ego):
+          # the driver just lowered the set speed: off the gas, coasting down to it
+          self.a_cruise = max(self.a_cruise, coast_accel(v_ego))
+        else:
+          # the Mazda glides over the set speed like its stock MRCC, on a descent
+          self.a_cruise = self.set_speed_pull.glide(self.a_cruise, v_ego, v_cruise, grade)
     a_cruise = self.a_cruise + catch_up  # the planner's state stays without the catch-up
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 

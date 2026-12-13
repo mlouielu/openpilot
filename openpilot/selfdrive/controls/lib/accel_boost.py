@@ -420,12 +420,20 @@ class OutputSmoother:
     return self.a
 
 
-# Set speed lowered, the Mazda's. Over the set speed cruise glides like the stock MRCC on a descent; but over it
-# because the driver just lowered it (SET-, pressed twice for an exit or a light ahead) they want to slow now:
-# for a while, or until within a mph of it, cruise slows as upstream's does (up to -0.5) instead
-SET_LOWERED_TIME = 10.  # s
+# Set speed lowered, the Mazda's. Over the set speed cruise glides like the stock MRCC on a descent, barely slowing;
+# but over it because the driver just lowered it (SET-, pressed twice for an exit or a light ahead) they want off the
+# gas: for a while, or until within a mph of it, cruise coasts. ACCEL_CMD 0 holds the speed, so coasting is asking for
+# about what the car slows by without its brakes: on the flat to -0.3 at highway speed (brakes active 0%) and -0.2
+# in town (7%), drives 5-7. The model, a lead or a curve still slow it more
+SET_LOWERED_COAST_BP, SET_LOWERED_COAST_V = [10., 20.], [-0.15, -0.25]  # m/s: m/s^2
+SET_LOWERED_TIME = 30.  # s, at most: coasting from 10 mph over takes ~20 s
 SET_LOWERED_DONE = 1. * CV.MPH_TO_MS
 SET_LOWERED_STEP = 0.5 / 3.6  # m/s, a lower set speed than this counts
+
+
+def coast_accel(v_ego: float) -> float:
+  """m/s^2 that slows the car about as it coasts, off the gas and without its brakes"""
+  return float(np.interp(v_ego, SET_LOWERED_COAST_BP, SET_LOWERED_COAST_V))
 
 
 class SetSpeedLowered:
