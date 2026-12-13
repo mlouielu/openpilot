@@ -866,6 +866,78 @@ class PlanBrake:
     return max(-float(np.interp(need, share_bp, share_v)) * need, PLAN_BRAKE_FLOOR)
 
 
+# Lead stop, the Mazda's. Behind a stopped car the MPC keeps the bar's time x our speed (4 bars: 56 m at 25 mph) and the
+# model brakes gently from ~90 m: braking from far, firmest early, crawling the last 15 m (drives 9, 13), where the
+# driver glides and brakes evenly up to it (17 stops: 12.6 mph at 15 m, -1.3 on average, -1.8 at most). With the plan
+# brake on one of gentle's profiles, a lead seen stopped for LEAD_STOP_CONFIRM is driven up to with it: gliding, then
+# from its start braking evenly to LEAD_STOP_GAP behind it, the MPC's and the model's braking raised to that. A
+# shorter follow time for the MPC instead (stopfollow_sim, the real MPC) came in faster and braked harder at the end,
+# -2.5 at 0.8 s from 25 mph, -3.5 from 35. It hands back to them for good (for this lead) once that needs over
+# LEAD_STOP_HANDBACK, and the model's braking stays when its plan stops well short of the car (something before it).
+# leadstop_sim (the real MPC, a model braking from 90 m like drives 9 and 13's): late from 25 mph 22.4/16.4/11.0 mph at
+# 40/25/15 m (stock 20.2/15.1/10.6), the same crashes as stock in every case (stopped cars seen too late to stop for),
+# its distance read 30% far: up to 1.3 m nearer and -2.2 (-3.5 handed back) where stock braked -0.9
+LEAD_STOP_V = 1.0  # m/s the lead's speed (filtered): stopped ...
+LEAD_STOP_CONFIRM = 0.5  # s ... for this long; dropping out of view for under LEAD_GONE, it holds
+LEAD_STOP_MOVING = 2.0  # m/s: moving again, it's the MPC's
+LEAD_STOP_GAP = 4.5  # m behind it
+LEAD_STOP_HANDBACK = 2.2  # m/s^2
+LEAD_STOP_HANDBACK_SPEED = 3.  # m/s, under it the last metres' noise would hand back: it brakes on, up to that
+LEAD_STOP_MAX_SPEED = 45 * CV.MPH_TO_MS  # to start
+LEAD_STOP_MIN_SPEED = 1.  # m/s, under it the final stop's
+LEAD_STOP_SHORT = 6.  # m the model's plan stops nearer than the stop point behind the car: its braking stays
+LEAD_STOP_LOOKAHEAD = 0.3  # s of our speed taken off the room, for the ramp into braking (leadstop_sim: 0.5+ braked earlier
+                           # than the driver at 25 mph, under it the late profile braked -2.1 at the end from 15 mph)
+LEAD_STOP_RATE_DOWN = 1.2  # m/s^3: the plan brake's 0.8 took most of the room at 15 mph, late braking -3.5 at the end
+
+
+class LeadStop:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.new_lead = NewLead(dt)
+    self.reset()
+
+  def reset(self):
+    self.cap = None
+    self.braking = False
+    self.stopped_time = 0.
+    self.handed_back = False
+    self.model_short = False
+    self.new_lead.reset()
+
+  def update(self, v_ego, lead, model, mode, a_now):
+    """The request driving up to a stopped lead, None for none: the MPC's and the model's braking raised to it, and
+    capped at it. lead: the filtered LeadView. a_now: the request it starts from"""
+    profile = PLAN_BRAKE_PROFILES.get(mode)
+    d = lead.dRel if lead.present else None
+    if self.new_lead.update(d) or (d is not None and lead.vLead > LEAD_STOP_MOVING):
+      self.stopped_time, self.handed_back = 0., False
+    elif d is None:
+      if self.new_lead.last_d is not None:  # out of view for a moment: as it was
+        return self.cap
+      self.stopped_time, self.handed_back = 0., False
+    elif lead.vLead < LEAD_STOP_V:
+      self.stopped_time += self.dt
+    target = None
+    if profile is not None and d is not None and not self.handed_back and v_ego > LEAD_STOP_MIN_SPEED and \
+       self.stopped_time >= LEAD_STOP_CONFIRM and (self.cap is not None or v_ego < LEAD_STOP_MAX_SPEED):
+      need = v_ego ** 2 / (2 * max(d - LEAD_STOP_GAP - LEAD_STOP_LOOKAHEAD * v_ego, 0.5))
+      if need > LEAD_STOP_HANDBACK and v_ego > LEAD_STOP_HANDBACK_SPEED:
+        self.handed_back = True
+      else:
+        start, share_bp, share_v = profile
+        self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else start)
+        target = max(-float(np.interp(need, share_bp, share_v)) * need, -LEAD_STOP_HANDBACK) if self.braking else PLAN_BRAKE_GLIDE_ACCEL
+        low = plan_low_point(model)  # stopping within its horizon
+        self.model_short = low is not None and low[0] < LEAD_STOP_V and low[1] < d - LEAD_STOP_GAP - LEAD_STOP_SHORT
+    if target is None:
+      self.cap, self.braking, self.model_short = None, False, False
+      return None
+    start = min(a_now, PLAN_BRAKE_RELEASE) if self.cap is None else self.cap
+    self.cap = float(np.clip(target, start - LEAD_STOP_RATE_DOWN * self.dt, start + PLAN_BRAKE_RATE_UP * self.dt))
+    return self.cap
+
+
 # Slow hint, the Mazda's. The driver sees what the model can't yet, a stop past its view, or a yellow light it would
 # drive through, and says so with RES (MazdaLong): a glide caps the request at PLAN_BRAKE_GLIDE_ACCEL; a stop brakes
 # from SLOW_HINT_STOP_START, building by SLOW_HINT_STOP_RAMP per s to PLAN_BRAKE_FLOOR, as the driver's own stops

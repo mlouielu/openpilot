@@ -7,7 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
-  LeadSpeedFilter, OutputSmoother
+  LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
+  PLAN_BRAKE_STANDARD
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -319,6 +320,56 @@ class TestStoppedLeadMemory:
     assert caps[-1] is None  # gone for good
     mem.update(lead(30., 20., -2.), 20.)
     assert mem.update(lead(30., 20.), 20.) is None and mem.update(NO_LEAD, 20.) is None  # seen steady again: forgotten
+
+
+def model_stop(at: float):
+  """a modelV2 whose plan stops at m ahead"""
+  return SimpleNamespace(velocity=SimpleNamespace(x=[5., 0.]), position=SimpleNamespace(x=[0., at]))
+
+
+NO_STOP = SimpleNamespace(velocity=SimpleNamespace(x=[5., 5.]), position=SimpleNamespace(x=[0., 50.]))
+
+
+class TestLeadStop:
+  def drive(self, ls, v, d, seconds=4., mode=PLAN_BRAKE_GENTLE, model=NO_STOP, v_lead=0.):
+    out = None
+    for _ in range(round(seconds / DT_MDL)):
+      out = ls.update(v, lead(d, v_lead), model, mode, out if out is not None else 0.)
+    return out
+
+  def test_glides_far_from_a_stopped_car(self):
+    assert self.drive(LeadStop(), 10., LEAD_STOP_GAP + 80.) == PLAN_BRAKE_GLIDE_ACCEL  # 0.6 even: gliding
+
+  def test_brakes_evenly_up_to_it(self):
+    assert abs(self.drive(LeadStop(), 10., LEAD_STOP_GAP + 43.) + 1.25) < 0.01  # 1.25 even (3 m ramping in), past gentle's 1.1
+
+  def test_only_with_a_profile(self):
+    for mode in (0, PLAN_BRAKE_STANDARD):
+      assert self.drive(LeadStop(), 10., 50., mode=mode) is None
+
+  def test_moving_lead_is_the_mpcs(self):
+    assert self.drive(LeadStop(), 10., 50., v_lead=5.) is None
+
+  def test_hands_back_for_good(self):
+    ls = LeadStop()
+    self.drive(ls, 10., LEAD_STOP_GAP + 40.)
+    assert self.drive(ls, 13., LEAD_STOP_GAP + 37., seconds=0.1) is None  # 2.3 even: too late for it
+    assert self.drive(ls, 10., LEAD_STOP_GAP + 40.) is None  # not back for this car
+    ls = LeadStop()
+    self.drive(ls, 2.5, LEAD_STOP_GAP + 3.)
+    assert self.drive(ls, 2.5, LEAD_STOP_GAP + 1., seconds=1.) == -LEAD_STOP_HANDBACK  # at a crawl it brakes on, up to it
+
+  def test_holds_through_a_dropout(self):
+    ls = LeadStop()
+    out = self.drive(ls, 10., LEAD_STOP_GAP + 40.)
+    assert ls.update(10., NO_LEAD, NO_STOP, PLAN_BRAKE_GENTLE, out) == out
+
+  def test_the_model_stopping_short_keeps_its_braking(self):
+    ls = LeadStop()
+    self.drive(ls, 10., 50., model=model_stop(20.))
+    assert ls.model_short
+    self.drive(ls, 10., 50., model=model_stop(44.))
+    assert not ls.model_short
 
 
 class TestLeadAccelFilter:
