@@ -243,9 +243,9 @@ BLEND_FOLLOW_MARGIN = 0.3  # s over the bar's gap: following
 # +0.1-0.3 of +0.40 off a stop on a 3-4% descent. The driver averages +1.0 over the first 4 s (93 launches, drives
 # 2-12). At a crawl blend lets the model's request through, up to this, faded out by the speed. +1.2 to 10 mph, out
 # by 25, still felt slow (route 34): the car made +1.0-1.1 of it, the model asking +1.6-2.1, and +1.3-1.7 at 10-25 mph
-# where the stock curve's +0.93 took over
+# where the stock curve's +0.93 took over. +1.7 was too quick on narrow town streets, and +1.5 the middle ground
 BLEND_LAUNCH_BP = [15 * CV.MPH_TO_MS, 35 * CV.MPH_TO_MS]
-BLEND_LAUNCH_V = [1.7, 0.]  # m/s^2
+BLEND_LAUNCH_V = [1.5, 0.]  # m/s^2
 
 
 class SetSpeedBlend(SetSpeedPull):
