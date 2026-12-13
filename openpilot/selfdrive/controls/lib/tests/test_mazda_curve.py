@@ -5,9 +5,9 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, \
-  CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, longitudinal_source, path_lat_accel, plan_implied_accel
+from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, \
+  PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
+  SET_LOWERED_TIME, CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -138,6 +138,13 @@ class TestPlanBrake:
     settle(pb, v, plan(v, 5.), GENTLE)
     assert settle(pb, v, plan(v, v), GENTLE) is None
     assert pb.update(v, plan(v, 5.), 0., GENTLE) >= PLAN_BRAKE_GLIDE_ACCEL  # and glides first again
+
+  def test_final_stop_brakes_on_to_the_hold(self):
+    assert final_stop_accel(0.6, -0.3, plan(0.6, 0., over=1.)) == FINAL_STOP_ACCEL  # the model fading to -0.3 at 1.3 mph
+    assert final_stop_accel(0.6, -0.2, plan(0.6, 0.4)) is None  # still rolling on in 2 s: a creep, not a stop
+    assert final_stop_accel(2., -0.3, plan(2., 0., over=2.)) is None  # faster: the model's and the plan brake's
+    assert final_stop_accel(0.3, 0.5, plan(0.3, 3.)) is None  # pulling away
+    assert final_stop_accel(0., -0.1, plan(0., 0.)) is None  # at rest: the hold's
 
   def test_not_at_a_crawl(self):
     assert settle(PlanBrake(), 2.5, plan(2.5, 0.), STANDARD) is None  # the model's own stop and the MPC's

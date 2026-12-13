@@ -64,6 +64,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
     closing @5;  # the closing glide's cap, for a lead the car is closing in on at highway speed
     curve @6;  # the curve limit's cap, for a bend on the model's path ahead, e.g. an exit ramp
     plan @7;  # the plan brake's cap, for a stop or slowdown the model's plan shows ahead
+    stop @8;  # the final stop's cap, braking on through the last of a stop to the hold
   }
 }
 

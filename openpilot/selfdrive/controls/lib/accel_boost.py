@@ -820,6 +820,26 @@ class PlanBrake:
     return max(-float(np.interp(need, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V)) * need, PLAN_BRAKE_FLOOR)
 
 
+# Final stop, the Mazda's. The car is held once it's under 0.3 m/s or the model says it should stop, which it says at
+# ~0.5 mph. Below ~2 mph the model's own request fades to -0.45..-0.25 and the car crept at ~1 mph until then: route
+# 33 took 1.9-3.2 s from 3 mph to rest at three stops, ~1 s at two where the model braked firmly to the end. Under
+# FINAL_STOP_SPEED, while the model asks to slow and its plan has stopped within FINAL_STOP_TIME, the request is at
+# most FINAL_STOP_ACCEL
+FINAL_STOP_SPEED = 1.  # m/s
+FINAL_STOP_TIME = 2.  # s
+FINAL_STOP_PLAN_V = 0.3  # m/s, stopped
+FINAL_STOP_ACCEL = -0.5  # m/s^2
+FINAL_STOP_MOVING = 0.05  # m/s, at rest the hold has it
+
+
+def final_stop_accel(v_ego: float, model_accel: float, model) -> float | None:
+  """The cap on the request for the last of a stop, None for none"""
+  times, speeds = np.array(model.velocity.t), np.array(model.velocity.x)
+  if not len(times) or len(speeds) != len(times) or not FINAL_STOP_MOVING < v_ego < FINAL_STOP_SPEED or model_accel >= 0.:
+    return None
+  return FINAL_STOP_ACCEL if float(np.interp(FINAL_STOP_TIME, times, speeds)) < FINAL_STOP_PLAN_V else None
+
+
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
                         glided_accel: float, caps: tuple[str, ...] = ("closing",)) -> str:
   """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, then caps"""
