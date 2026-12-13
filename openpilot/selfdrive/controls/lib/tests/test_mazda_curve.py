@@ -6,7 +6,7 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, \
-  PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
+  PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
   SET_LOWERED_TIME, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, longitudinal_source, \
   path_lat_accel, plan_implied_accel
 
@@ -129,10 +129,16 @@ class TestPlanBrake:
 
   def test_gentle_brakes_evenly_to_where_the_plan_gets(self):
     pb, v = PlanBrake(), 12.
-    share = np.interp(1.2, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V)
-    assert abs(settle(pb, v, plan(v, 0.), GENTLE) + share * 1.2) < 0.05  # stopped 60 m on: 1.2 even, a share of it
-    assert abs(settle(pb, v, plan(v, 5.), GENTLE) + PLAN_BRAKE_GLIDE_SHARE_V[0] * 0.7) < 0.05  # once braking, it keeps on
+    assert abs(settle(pb, v, plan(v, 0.), GENTLE) + 1.2) < 0.05  # stopped 60 m on: 1.2 even, past gentle's 1.1
+    assert abs(settle(pb, v, plan(v, 5.), GENTLE) + 0.7) < 0.05  # once braking, it keeps on
     assert abs(settle(PlanBrake(), v, plan(v, 0., over=3.), GENTLE) - PLAN_BRAKE_FLOOR) < 1e-9  # a near stop: all of it
+
+  def test_profiles_start_braking_early_to_late(self):
+    v, stop = 12., plan(12., 0.)  # 1.2 even
+    _, share_bp, share_v = PLAN_BRAKE_PROFILES[PLAN_BRAKE_EARLY]
+    assert abs(settle(PlanBrake(), v, stop, PLAN_BRAKE_EARLY) + np.interp(1.2, share_bp, share_v) * 1.2) < 0.05  # a share
+    assert settle(PlanBrake(), v, stop, PLAN_BRAKE_LATE) == PLAN_BRAKE_GLIDE_ACCEL  # under late's 1.3: still gliding
+    assert settle(PlanBrake(), v, plan(v, 0., over=8.), PLAN_BRAKE_LATE) < -1.3  # 1.5 even: braking
 
   def test_gentle_lets_go_when_the_plan_clears(self):
     pb, v = PlanBrake(), 12.

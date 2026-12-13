@@ -755,22 +755,32 @@ class CurveLimit:
 # under), it caps the request, at most PLAN_BRAKE_FLOOR, eased in and out. Standard: the braking its 6 or 10 s
 # implies. Gentle glides then brakes, as drivers do (66 stops in drives 2-12: off the gas 1-5 s, then 1.1 on average,
 # building): from the plan's lowest speed and how far ahead it gets there, the even braking that reaches it; under
-# PLAN_BRAKE_GLIDE_ON it glides at PLAN_BRAKE_GLIDE_ACCEL (the car holds it on any grade, drives 8-12), from it brakes
+# its profile's start it glides at PLAN_BRAKE_GLIDE_ACCEL (the car holds it on any grade, drives 8-12), from it brakes
 # at a share of that, until it's under PLAN_BRAKE_GLIDE_OFF: braking a share of it, what it needs grows, and so
 # does the braking, to the end, as drivers brake; down to PLAN_BRAKE_GENTLE_MIN_SPEED, the model's own end crawling.
+# The profiles, tapped through on the screen: early starts at 0.8 at 70% of it, building; gentle at 1.1, all of it,
+# where the driver starts (69 stops, drives 2-14: 1.1, middle half 0.84-1.45; route 34's cancels were early's braking
+# at 33-36 mph, the driver coasting 4 s more); late at 1.3. glidebrake_sim, town reds: early -1.42 to -1.46 at the
+# most, gentle -1.22 to -1.43 and 2.5 s later, late -1.67 to -2.14; the plan's line 50% too far at 30 mph -1.45,
+# -2.09, -2.78; every red stopped at the line
 # Glide at the full need, route 33's stops were 9.3 mph 10 m before the line and 3.1 s under 5 mph, the driver's
 # 12.0 mph and 1.5 s (36 stops); in glidebrake_sim, which matched route 33 there, the share gets 11-12 mph and 1.6 s,
-# at most -1.46 (the driver's median peak -1.57). Off, gentle or standard, tapped on the screen (MazdaPlanBrake); off,
+# at most -1.46 (the driver's median peak -1.57). Off, a profile or standard, tapped on the screen (MazdaPlanBrake); off,
 # it's worked out at standard for the log. planbrake_sim: every red light seen early or as in drive 9 stopped at the
 # line at standard (-1.1 to -2.3 against -2.9 to -3.0 and running it without), a plan that clears costs 4-9 mph more,
 # a 0.5 s flicker nothing. glidebrake_sim: town reds at gentle stop at the line at -1.0 to -1.25 against -1.45 to -2.6
 # by the 6 or 10 s, also with the plan's line 25-50% too far; braking for leads the same. Gliding 1 s first spared a
 # 1 s flicker 2 mph, but braked 0.3-0.5 harder for leads stopping
-PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD = 1, 2
+PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE = 1, 2, 3, 4  # MazdaPlanBrake, 0 off
 PLAN_BRAKE_SHADOW = PLAN_BRAKE_STANDARD  # the mode worked out for the log while off
 PLAN_BRAKE_GLIDE_ACCEL = -0.3  # m/s^2, about the car rolling with no pedal
-PLAN_BRAKE_GLIDE_ON, PLAN_BRAKE_GLIDE_OFF = 0.8, 0.5  # m/s^2 of even braking to the plan's lowest speed
-PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V = [0.8, 1.5], [0.7, 1.0]  # of it it brakes at, by it
+PLAN_BRAKE_GLIDE_OFF = 0.5  # m/s^2 of even braking to the plan's lowest speed
+# each profile's (start, the share of it it brakes at, by it)
+PLAN_BRAKE_PROFILES = {
+  PLAN_BRAKE_EARLY: (0.8, [0.8, 1.5], [0.7, 1.0]),
+  PLAN_BRAKE_GENTLE: (1.1, [1.1, 1.6], [1.0, 1.0]),
+  PLAN_BRAKE_LATE: (1.3, [1.3, 1.8], [1.0, 1.0]),
+}
 PLAN_BRAKE_GENTLE_MIN_SPEED = 1.  # m/s
 PLAN_BRAKE_DROP_FRAC, PLAN_BRAKE_DROP_MIN = 0.5, 5.  # the plan's speed in 10 s: under this of ours, or m/s under
 PLAN_BRAKE_MIN_SPEED = 3.  # m/s, under it the model's own stop and the MPC's leads
@@ -819,11 +829,12 @@ class PlanBrake:
     target = None
     implied = plan_implied_accel(v_ego, model)
     low = plan_low_point(model)
-    min_speed = PLAN_BRAKE_GENTLE_MIN_SPEED if mode == PLAN_BRAKE_GENTLE else PLAN_BRAKE_MIN_SPEED
+    profile = PLAN_BRAKE_PROFILES.get(mode)
+    min_speed = PLAN_BRAKE_GENTLE_MIN_SPEED if profile else PLAN_BRAKE_MIN_SPEED
     if implied is not None and low is not None and v_ego > min_speed:
       v10 = float(np.interp(10., model.velocity.t, model.velocity.x))
       if v10 < PLAN_BRAKE_DROP_FRAC * v_ego or v10 < v_ego - PLAN_BRAKE_DROP_MIN:
-        target = self.gentle(v_ego, *low) if mode == PLAN_BRAKE_GENTLE else max(implied, PLAN_BRAKE_FLOOR)
+        target = self.gentle(v_ego, *low, profile) if profile else max(implied, PLAN_BRAKE_FLOOR)
     if target is None:
       self.braking = False
     if target is not None:
@@ -835,13 +846,14 @@ class PlanBrake:
         self.cap = None
     return self.cap
 
-  def gentle(self, v_ego, v_low, d_low):
+  def gentle(self, v_ego, v_low, d_low, profile):
     """glide, then a share of the even braking to the plan's lowest speed where it gets there"""
     need = max(v_ego ** 2 - v_low ** 2, 0.) / (2 * max(d_low, 0.5))
-    self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else PLAN_BRAKE_GLIDE_ON)
+    start, share_bp, share_v = profile
+    self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else start)
     if not self.braking:
       return PLAN_BRAKE_GLIDE_ACCEL
-    return max(-float(np.interp(need, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V)) * need, PLAN_BRAKE_FLOOR)
+    return max(-float(np.interp(need, share_bp, share_v)) * need, PLAN_BRAKE_FLOOR)
 
 
 # Slow hint, the Mazda's. The driver sees what the model can't yet, a stop past its view, or a yellow light it would

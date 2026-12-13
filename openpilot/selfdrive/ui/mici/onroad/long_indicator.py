@@ -11,7 +11,8 @@ from openpilot.system.ui.widgets import Widget
 
 # debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
 # what set the acceleration, after the way it's planned: "pull" (the set-speed pull) or "blend" (blended). Tapping it
-# switches the two (MazdaLongBlended). Under it the plan brake's mode, tapped through off, gentle and standard
+# switches the two (MazdaLongBlended). Under it the plan brake's mode, tapped through off, early, gentle, late and
+# standard
 # (MazdaPlanBrake)
 SOURCE_COLORS = {
   'model': (255, 255, 255),
@@ -25,7 +26,8 @@ SOURCE_COLORS = {
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
 }
-PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std')
+PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std', 'plan early', 'plan late')  # by MazdaPlanBrake
+PLAN_BRAKE_CYCLE = (0, 3, 1, 4, 2)  # tapped through: off, gentle's profiles from early to late, standard
 PLAN_BRAKE_MODES = len(PLAN_BRAKE_NAMES)
 PLAN_FONT_SIZE = 24
 PLAN_GAP = 10  # px between the two labels
@@ -48,7 +50,8 @@ def long_source_tapped(pos) -> bool:
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):
     mode = ui_state.sm["longitudinalSource"].planBrakeMode
-    ui_state.params.put("MazdaPlanBrake", (mode + 1) % PLAN_BRAKE_MODES)
+    i = PLAN_BRAKE_CYCLE.index(mode) if mode in PLAN_BRAKE_CYCLE else 0
+    ui_state.params.put("MazdaPlanBrake", PLAN_BRAKE_CYCLE[(i + 1) % len(PLAN_BRAKE_CYCLE)])
     return True
   if not _hit(_source_rect, pos, SOURCE_TAP_PAD if _plan_rect is None else pad_y):
     return False

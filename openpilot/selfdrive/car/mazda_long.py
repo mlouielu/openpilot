@@ -194,9 +194,9 @@ class MazdaBlended:
 
 
 class MazdaPlanBrake:
-  """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, for the planner. 0 off the
-  Mazda"""
-  MODES = 3
+  """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, 3 early, 4 late (gentle's
+  profiles), for the planner. 0 off the Mazda"""
+  MODES = 5
 
   def __init__(self, CP: car.CarParams, params):
     self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
