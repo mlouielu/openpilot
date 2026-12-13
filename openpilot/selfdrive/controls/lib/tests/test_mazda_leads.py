@@ -5,8 +5,9 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, LeadSpeedFilter, OutputSmoother
+from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
+  LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
+  LeadSpeedFilter, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -165,6 +166,15 @@ class TestLeadSmoothing:
     out = [sm.update(a, True, v, lead(2.5 * v, v), 1.4) for a in raw]
     assert max(out[100:]) - min(out[100:]) < 0.6 * (max(raw) - min(raw))
 
+  def test_a_lead_pulling_away_isnt_smoothed_at_a_crawl(self):
+    sm = LeadSmoothing()
+    away = LeadView(lead(15., 4., 2.), 3., 2., 2.)  # filtered 3 m/s, the raw reading 4, speeding up at +2
+    sm.update(0.2, True, 2., away, 2.2)
+    assert sm.update(1.2, True, 2., away, 2.2) == 1.2
+    at_speed = LeadView(lead(60., 22., 2.), 21., 20., 2.)
+    sm.update(0.2, True, 20., at_speed, 2.2)
+    assert sm.update(1.2, True, 20., at_speed, 2.2) < 1.2
+
   def test_near_the_bar_or_firm_goes_through(self):
     sm = LeadSmoothing()
     v = 24.
@@ -188,6 +198,20 @@ class TestLeadSpeedFilter:
       f.update(lead(50., 25.), 25.)
     out = [f.update(lead(50., 20.), 25.).vLead for _ in range(round(1. / DT_MDL))]
     assert out[-1] < 21.  # 5 m/s slower for a second: followed, not filtered out
+
+  def test_a_lead_pulling_away_is_followed_at_a_crawl(self):
+    def seen(v_ego, d):
+      f = LeadSpeedFilter()
+      f.update(lead(d, 1.), v_ego)
+      out = None
+      for k in range(round(1.5 / DT_MDL)):  # a green light: the lead goes at +2
+        vl = 1. + 2. * (k + 1) * DT_MDL
+        out = f.update(lead(d + vl, vl, 2.), v_ego).vLead
+      return out, vl
+    out, vl = seen(1., 10.)
+    assert out > vl - 0.6  # within LEAD_SPEED_FAST_TAU's lag of +2
+    out, vl = seen(LEAD_AWAY_SPEED + 1., 150.)  # far: not braking for it either
+    assert out < vl - 1.  # at speed, the slow filter as before
 
   def test_new_lead_starts_from_its_own(self):
     f = LeadSpeedFilter()

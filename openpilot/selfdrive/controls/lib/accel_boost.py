@@ -361,6 +361,13 @@ def lead_braking(lead, v_ego) -> bool:
   return bool(lead.aLeadK < LEAD_BRAKING or need > LEAD_BRAKING_NEED)
 
 
+def lead_pulling_away(lead, v_ego) -> bool:
+  """A lead speeding up away from us at low speed. lead: a LeadView, its speed (vLead) and accel (aLeadK) filtered,
+  with the raw ones under it"""
+  return bool(lead.present and v_ego < LEAD_AWAY_SPEED and lead.aLeadK > LEAD_AWAY_ACCEL and
+              lead._lead.vLead > lead.vLead) if isinstance(lead, LeadView) else False
+
+
 # Lead speed filter, the Mazda's. The camera's estimate of a lead's speed jumps about +-1.5 m/s from second to second,
 # and at the bar's gap the MPC answers each jump (follow_sim: 55-75 request reversals a minute). The MPC gets the lead's
 # speed low-passed over LEAD_SPEED_TAU; a reading LEAD_SPEED_DROP under it for LEAD_SPEED_DROP_TIME, the lead really
@@ -369,6 +376,14 @@ LEAD_SPEED_TAU = 1.0  # s
 LEAD_SPEED_FAST_TAU = 0.2  # s
 LEAD_SPEED_DROP = 2.0  # m/s
 LEAD_SPEED_DROP_TIME = 0.3  # s
+# a lead pulling away, as at a green light: its accel (filtered) over LEAD_AWAY_ACCEL and its reading over the
+# filtered speed, under LEAD_AWAY_SPEED, is followed within LEAD_SPEED_FAST_TAU too, and the lead smoothing lets the
+# MPC's rising request through. Route 34 at a green: the lead went 2 -> 16 mph and 7 -> 35 m ahead while the MPC,
+# its lead 1 s behind and its rise smoothed over 1.5 s, asked -0.05 to +0.99
+LEAD_AWAY_ACCEL = 0.5  # m/s^2
+LEAD_AWAY_SPEED = 18 * CV.MPH_TO_MS  # leadaway_sim: as much keeping up as any higher limit at a green and in stop and go,
+# and no more request reversals behind a jerky driver in town (25 mph: 22 -> 29 a minute, 35: 33), no closer to a
+# lead or a stopped car in any case
 # the model's lead accel (aLeadK) is noisy too, one frame under LEAD_BRAKING passing for a braking lead: smoothed over
 # LEAD_ACCEL_TAU, and from LEAD_ACCEL_HARD at once
 LEAD_ACCEL_TAU = 0.2  # s
@@ -433,7 +448,7 @@ class LeadSpeedFilter:
     self.a = a_raw if a_raw <= LEAD_ACCEL_HARD else self.a + (a_raw - self.a) * self.dt / (LEAD_ACCEL_TAU + self.dt)
     view = LeadView(lead, self.v, v_ego, self.a, noise)
     self.drop_time = self.drop_time + self.dt if lead.vLead < self.v - LEAD_SPEED_DROP else 0.
-    fast = self.drop_time >= LEAD_SPEED_DROP_TIME or lead_braking(view, v_ego)
+    fast = self.drop_time >= LEAD_SPEED_DROP_TIME or lead_braking(view, v_ego) or lead_pulling_away(view, v_ego)
     tau = LEAD_SPEED_FAST_TAU if fast else LEAD_SPEED_TAU
     self.v += (lead.vLead - self.v) * self.dt / (tau + self.dt)
     return LeadView(lead, self.v, v_ego, self.a, noise)
@@ -548,7 +563,8 @@ class LeadSmoothing:
 
   def update(self, a_mpc, mpc_lead, v_ego, lead, t_follow):
     room = lead.present and lead.dRel > (t_follow + LEAD_SMOOTH_MARGIN) * max(v_ego, 1.) and not lead_braking(lead, v_ego)
-    if not mpc_lead or not room or a_mpc <= LEAD_SMOOTH_FIRM or self.a is None:
+    away = a_mpc > (self.a if self.a is not None else a_mpc) and lead_pulling_away(lead, v_ego)
+    if not mpc_lead or not room or a_mpc <= LEAD_SMOOTH_FIRM or self.a is None or away:
       self.a = a_mpc
     else:
       tau = LEAD_SMOOTH_TAU if a_mpc > self.a else float(np.interp(a_mpc, LEAD_SMOOTH_DOWN_BP, LEAD_SMOOTH_DOWN_TAU))
