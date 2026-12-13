@@ -116,12 +116,12 @@ class TestSetSpeedPull:
     assert abs(blend.update(0.6, 2.0, v, vc, 0.0, model(v))) < 1e-9  # the model's hanging back doesn't count, nor its gas
 
   def test_blend_pulls_away_as_the_model_asks(self):
-    vc = 30 * MPH
+    vc = 45 * MPH
     blend = SetSpeedBlend()
-    assert abs(blend.update(1.7, 2.0, 2 * MPH, vc, 2.9, model(2 * MPH, 1.5), grade=-0.04) - BLEND_LAUNCH_V[0]) < 1e-9  # not stock's +0.40
+    assert abs(blend.update(2.1, 2.0, 2 * MPH, vc, 2.9, model(2 * MPH, 1.5), grade=-0.04) - BLEND_LAUNCH_V[0]) < 1e-9  # not stock's +0.40
     assert abs(blend.update(0.6, 2.0, 2 * MPH, vc, 2.9, model(2 * MPH, 0.6), grade=-0.04) - 0.6) < 1e-9  # no more than the model
     assert abs(blend.update(1.7, 2.0, 2 * MPH, vc, 0.3, model(2 * MPH, 1.5)) - 0.3) < 1e-9  # a lead's MPC still caps it
-    assert abs(blend.update(1.7, 2.0, 25 * MPH, vc, 2.9, model(25 * MPH, 1.5)) - stock_cruise_accel(25 * MPH, vc)) < 1e-9  # then stock's
+    assert abs(blend.update(1.7, 2.0, 35 * MPH, vc, 2.9, model(35 * MPH, 1.5)) - stock_cruise_accel(35 * MPH, vc)) < 1e-9  # then stock's
 
   def test_blend_following_ignores_the_models_hang_back(self):
     v, vc = 50 * MPH, 55 * MPH
