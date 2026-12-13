@@ -718,12 +718,20 @@ class CurveLimit:
 # harder later: drive 9, the request was 45% of the braking its plan implied when that was gentle, 85-90% when firm,
 # and a red light the plan showed from 187 m at 45 mph got -0.4 to -0.6 until 2 s later, then braking the driver
 # finished. When the plan drops well under the speed now (under PLAN_BRAKE_DROP_FRAC of it, or PLAN_BRAKE_DROP_MIN
-# under), the braking its 6 or 10 s implies, times the mode's gain, caps the request, at most PLAN_BRAKE_FLOOR, eased
-# in and out. Off, gentle or standard, tapped on the screen (MazdaPlanBrake); off, it's worked out at standard for
-# the log. planbrake_sim: every red light seen early or as in drive 9 stopped at the line at standard (-1.1 to -2.3
-# against -2.9 to -3.0 and running it without), a plan that clears costs 4-9 mph more, a 0.5 s flicker nothing
-PLAN_BRAKE_GAINS = (0., 0.7, 1.0)  # off, gentle, standard
-PLAN_BRAKE_SHADOW = 2  # the mode worked out for the log while off
+# under), it caps the request, at most PLAN_BRAKE_FLOOR, eased in and out. Standard: the braking its 6 or 10 s
+# implies. Gentle glides then brakes, as drivers do (66 stops in drives 2-12: off the gas 1-5 s, then 1.1 on average,
+# building): from the plan's lowest speed and how far ahead it gets there, the even braking that reaches it; under
+# PLAN_BRAKE_GLIDE_ON it glides at PLAN_BRAKE_GLIDE_ACCEL (the car holds it on any grade, drives 8-12), from it brakes
+# at that, until it's under PLAN_BRAKE_GLIDE_OFF. Off, gentle or standard, tapped on the screen (MazdaPlanBrake); off,
+# it's worked out at standard for the log. planbrake_sim: every red light seen early or as in drive 9 stopped at the
+# line at standard (-1.1 to -2.3 against -2.9 to -3.0 and running it without), a plan that clears costs 4-9 mph more,
+# a 0.5 s flicker nothing. glidebrake_sim: town reds at gentle stop at the line at -1.0 to -1.25 against -1.45 to -2.6
+# by the 6 or 10 s, also with the plan's line 25-50% too far; braking for leads the same. Gliding 1 s first spared a
+# 1 s flicker 2 mph, but braked 0.3-0.5 harder for leads stopping
+PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD = 1, 2
+PLAN_BRAKE_SHADOW = PLAN_BRAKE_STANDARD  # the mode worked out for the log while off
+PLAN_BRAKE_GLIDE_ACCEL = -0.3  # m/s^2, about the car rolling with no pedal
+PLAN_BRAKE_GLIDE_ON, PLAN_BRAKE_GLIDE_OFF = 0.8, 0.5  # m/s^2 of even braking to the plan's lowest speed
 PLAN_BRAKE_DROP_FRAC, PLAN_BRAKE_DROP_MIN = 0.5, 5.  # the plan's speed in 10 s: under this of ours, or m/s under
 PLAN_BRAKE_MIN_SPEED = 3.  # m/s, under it the model's own stop and the MPC's leads
 PLAN_BRAKE_FLOOR = -1.5  # m/s^2
@@ -739,6 +747,15 @@ def plan_implied_accel(v_ego: float, model) -> float | None:
   return float(min((np.interp(6., times, speeds) - v_ego) / 6., (np.interp(10., times, speeds) - v_ego) / 10.))
 
 
+def plan_low_point(model) -> tuple[float, float] | None:
+  """the plan's lowest speed (m/s) and how far ahead it gets there (m), None without a plan"""
+  speeds, positions = np.array(model.velocity.x), np.array(model.position.x)
+  if not len(speeds) or len(positions) != len(speeds):
+    return None
+  k = int(np.argmin(speeds))
+  return float(speeds[k]), float(positions[k])
+
+
 def path_lat_accel(model) -> float:
   """m/s^2, the most sideways accel on the model's whole path: whether a planned slowdown is for a bend"""
   rate = getattr(model, 'orientationRate', None)
@@ -751,19 +768,23 @@ def path_lat_accel(model) -> float:
 class PlanBrake:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
-    self.cap = None
+    self.reset()
 
   def reset(self):
     self.cap = None
+    self.braking = False  # gentle: done gliding
 
-  def update(self, v_ego, model, a_now, gain):
+  def update(self, v_ego, model, a_now, mode):
     """The cap on the request, None for none. a_now: the request it starts from"""
     target = None
     implied = plan_implied_accel(v_ego, model)
-    if implied is not None and v_ego > PLAN_BRAKE_MIN_SPEED:
+    low = plan_low_point(model)
+    if implied is not None and low is not None and v_ego > PLAN_BRAKE_MIN_SPEED:
       v10 = float(np.interp(10., model.velocity.t, model.velocity.x))
       if v10 < PLAN_BRAKE_DROP_FRAC * v_ego or v10 < v_ego - PLAN_BRAKE_DROP_MIN:
-        target = max(gain * implied, PLAN_BRAKE_FLOOR)
+        target = self.gentle(v_ego, *low) if mode == PLAN_BRAKE_GENTLE else max(implied, PLAN_BRAKE_FLOOR)
+    if target is None:
+      self.braking = False
     if target is not None:
       start = min(a_now, PLAN_BRAKE_RELEASE) if self.cap is None else self.cap
       self.cap = float(np.clip(target, start - PLAN_BRAKE_RATE_DOWN * self.dt, start + PLAN_BRAKE_RATE_UP * self.dt))
@@ -772,6 +793,12 @@ class PlanBrake:
       if self.cap >= PLAN_BRAKE_RELEASE:
         self.cap = None
     return self.cap
+
+  def gentle(self, v_ego, v_low, d_low):
+    """glide, then the even braking to the plan's lowest speed where it gets there"""
+    need = max(v_ego ** 2 - v_low ** 2, 0.) / (2 * max(d_low, 0.5))
+    self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else PLAN_BRAKE_GLIDE_ON)
+    return max(-need, PLAN_BRAKE_FLOOR) if self.braking else PLAN_BRAKE_GLIDE_ACCEL
 
 
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,

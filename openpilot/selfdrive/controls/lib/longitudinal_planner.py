@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  PLAN_BRAKE_GAINS, PLAN_BRAKE_SHADOW, PlanBrake, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
+  PLAN_BRAKE_SHADOW, PlanBrake, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
   path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -228,7 +228,7 @@ class LongitudinalPlanner:
       mode = self.mazda_plan_brake.mode()
       if mode != self.plan_brake_log[0]:  # switched: it eases in from the request now, not from the log's cap
         self.plan_brake.reset()
-      cap = self.plan_brake.update(v_ego, sm['modelV2'], a_prev, PLAN_BRAKE_GAINS[mode or PLAN_BRAKE_SHADOW])
+      cap = self.plan_brake.update(v_ego, sm['modelV2'], a_prev, mode or PLAN_BRAKE_SHADOW)
       if mode and cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, False))
         caps.append("plan")

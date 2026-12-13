@@ -5,9 +5,9 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GAINS, PLAN_BRAKE_RATE_DOWN, \
-  PLAN_BRAKE_RELEASE, SET_LOWERED_TIME, CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, longitudinal_source, path_lat_accel, \
-  plan_implied_accel
+from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
+  PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, \
+  longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -81,17 +81,18 @@ class TestCurveLimit:
 def plan(v: float, v_end: float, over: float = 10.):
   """a modelV2 on a straight road, its speed falling steadily from v to v_end over over s, then held"""
   speeds = [max(v + (v_end - v) * min(t / over, 1.), 0.) for t in T_IDXS]
-  return SimpleNamespace(velocity=SimpleNamespace(x=speeds, t=T_IDXS), position=SimpleNamespace(x=[0.] * len(T_IDXS), t=T_IDXS),
+  positions = np.concatenate([[0.], np.cumsum((np.array(speeds[1:]) + speeds[:-1]) / 2 * np.diff(T_IDXS))])
+  return SimpleNamespace(velocity=SimpleNamespace(x=speeds, t=T_IDXS), position=SimpleNamespace(x=list(positions), t=T_IDXS),
                          orientationRate=SimpleNamespace(z=[0.] * len(T_IDXS)))
 
 
-STANDARD, GENTLE = PLAN_BRAKE_GAINS[2], PLAN_BRAKE_GAINS[1]
+STANDARD, GENTLE = PLAN_BRAKE_STANDARD, PLAN_BRAKE_GENTLE
 
 
-def settle(pb, v, model, gain, seconds=5.):
+def settle(pb, v, model, mode, seconds=5.):
   cap = None
   for _ in range(round(seconds / DT_MDL)):
-    cap = pb.update(v, model, 0., gain)
+    cap = pb.update(v, model, 0., mode)
   return cap
 
 
@@ -109,7 +110,6 @@ class TestPlanBrake:
   def test_a_stop_ahead_brakes_by_the_plan(self):
     v = 20.
     assert abs(settle(PlanBrake(), v, plan(v, 9.), STANDARD) + 1.1) < 1e-6  # 11 m/s less in 10 s, the plan's -1.1
-    assert abs(settle(PlanBrake(), v, plan(v, 9.), GENTLE) + 0.77) < 1e-6
     assert settle(PlanBrake(), v, plan(v, 0., over=5.), STANDARD) == PLAN_BRAKE_FLOOR  # no harder than the floor
 
   def test_eases_in_and_out(self):
@@ -121,6 +121,21 @@ class TestPlanBrake:
     assert cap is not None and cap > -2.
     assert settle(pb, v, plan(v, v), STANDARD) is None  # and gone once back up to the release
     assert PLAN_BRAKE_RELEASE > 0.
+
+  def test_gentle_glides_while_the_stop_is_far(self):
+    v = 12.
+    assert settle(PlanBrake(), v, plan(v, 5.), GENTLE) == PLAN_BRAKE_GLIDE_ACCEL  # to 5 m/s 85 m on: 0.7 would do
+
+  def test_gentle_brakes_evenly_to_where_the_plan_gets(self):
+    pb, v = PlanBrake(), 12.
+    assert abs(settle(pb, v, plan(v, 0.), GENTLE) + 1.2) < 0.05  # stopped 60 m on: 1.2 even
+    assert abs(settle(pb, v, plan(v, 5.), GENTLE) + 0.7) < 0.05  # once braking, it keeps on down to 0.5
+
+  def test_gentle_lets_go_when_the_plan_clears(self):
+    pb, v = PlanBrake(), 12.
+    settle(pb, v, plan(v, 5.), GENTLE)
+    assert settle(pb, v, plan(v, v), GENTLE) is None
+    assert pb.update(v, plan(v, 5.), 0., GENTLE) >= PLAN_BRAKE_GLIDE_ACCEL  # and glides first again
 
   def test_not_at_a_crawl(self):
     assert settle(PlanBrake(), 2.5, plan(2.5, 0.), STANDARD) is None  # the model's own stop and the MPC's
