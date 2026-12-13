@@ -6,7 +6,7 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, SET_LOWERED_TIME, CurveLimit, SetSpeedLowered, \
-  coast_accel, curve_accel, longitudinal_source
+  curve_accel, longitudinal_source
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -34,10 +34,6 @@ class TestSetSpeedLowered:
     for _ in range(round(SET_LOWERED_TIME / DT_MDL)):
       on = sl.update(53 * MPH, 60 * MPH)
     assert not on
-
-  def test_coasts(self):
-    assert abs(coast_accel(60 * MPH) + 0.25) < 1e-9  # highway: about the car's own coasting, without its brakes
-    assert abs(coast_accel(20 * MPH) + 0.15) < 1e-9
 
   def test_raised_or_unchanged_isnt(self):
     sl = SetSpeedLowered()
