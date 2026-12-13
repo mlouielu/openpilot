@@ -50,6 +50,10 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
   glidedAccel @4 :Float32;  # cruise's request after the glide
   mpcAccel @5 :Float32;  # the following-distance MPC's request
   blended @6 :Bool;  # blended (the MPC and cruise drive, the model for slowdowns) in place of the set-speed pull
+  planBrakeMode @7 :UInt8;  # the plan brake: 0 off, 1 gentle, 2 standard
+  planBrakeAccel @8 :Float32;  # its cap at that mode (off: at standard, not applied), NaN for none
+  planImpliedAccel @9 :Float32;  # the braking the model's plan implies over 6 or 10 s, NaN without a plan
+  pathLatAccel @10 :Float32;  # the most sideways accel on the model's path: a planned slowdown for a bend or not
 
   enum Source {
     model @0;
@@ -59,6 +63,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
     lead @4;  # the following-distance MPC, for a lead
     closing @5;  # the closing glide's cap, for a lead the car is closing in on at highway speed
     curve @6;  # the curve limit's cap, for a bend on the model's path ahead, e.g. an exit ramp
+    plan @7;  # the plan brake's cap, for a stop or slowdown the model's plan shows ahead
   }
 }
 

@@ -165,6 +165,28 @@ class MazdaBlended:
     return self._on
 
 
+class MazdaPlanBrake:
+  """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, for the planner. 0 off the
+  Mazda"""
+  MODES = 3
+
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._mode = 0
+    self._read_t = float('-inf')
+
+  def mode(self) -> int:
+    if not self.enabled:
+      return 0
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      mode = self._params.get("MazdaPlanBrake", return_default=True)
+      self._mode = mode if mode in range(self.MODES) else 0
+    return self._mode
+
+
 class SwitchChime:
   """When to chime: "switched" once openpilot holds the radar or has handed it back, "ready" once the restarted stock
   radar takes SET again"""

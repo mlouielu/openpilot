@@ -9,7 +9,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source
+  PLAN_BRAKE_GAINS, PLAN_BRAKE_SHADOW, PlanBrake, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
+  path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -18,7 +19,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.mazda_long import STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, follow_time
+from openpilot.selfdrive.car.mazda_long import STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, MazdaPlanBrake, follow_time
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -57,6 +58,9 @@ class LongitudinalPlanner:
     self.stopped_lead = StoppedLeadMemory() if mazda_long else None  # and doesn't pull away when a stopped lead flickers out
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
+    self.plan_brake = PlanBrake() if mazda_long else None  # and, switched on the screen, for a stop the model's plan shows
+    self.mazda_plan_brake = MazdaPlanBrake(CP, Params())
+    self.plan_brake_log = (0, float('nan'), float('nan'), 0.)  # mode, cap, implied, path sideways accel
     self.set_lowered = SetSpeedLowered()  # and slows as upstream does when the driver lowers the set speed
     # and the request changes no faster than its stock MRCC's, across the switches between them
     self.smoother = OutputSmoother() if mazda_long else None
@@ -110,6 +114,7 @@ class LongitudinalPlanner:
       if self.closing_glide is not None:
         self.closing_glide.reset()
         self.curve_limit.reset()
+        self.plan_brake.reset()
       if self.smoother is not None:
         self.smoother.reset(self.output_a_target)
         self.catch_up.reset()
@@ -219,6 +224,17 @@ class LongitudinalPlanner:
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, False))
         caps.append("curve")
+    if self.plan_brake is not None:
+      mode = self.mazda_plan_brake.mode()
+      if mode != self.plan_brake_log[0]:  # switched: it eases in from the request now, not from the log's cap
+        self.plan_brake.reset()
+      cap = self.plan_brake.update(v_ego, sm['modelV2'], a_prev, PLAN_BRAKE_GAINS[mode or PLAN_BRAKE_SHADOW])
+      if mode and cap is not None:
+        candidates.append((cap, LongitudinalPlanSource.e2e, False))
+        caps.append("plan")
+      implied = plan_implied_accel(v_ego, sm['modelV2'])
+      self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
+                             path_lat_accel(sm['modelV2']))
 
     chosen = min(range(len(candidates)), key=lambda i: candidates[i][0])
     mpc_lead = candidates[0][1] in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
@@ -266,4 +282,5 @@ class LongitudinalPlanner:
       source.source, *accels = self.long_source
       source.modelAccel, source.pulledAccel, source.cruiseAccel, source.glidedAccel, source.mpcAccel = (float(a) for a in accels)
       source.blended = self.blended
+      source.planBrakeMode, source.planBrakeAccel, source.planImpliedAccel, source.pathLatAccel = self.plan_brake_log
       pm.send('longitudinalSource', src_send)

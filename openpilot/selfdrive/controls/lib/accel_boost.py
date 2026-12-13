@@ -714,6 +714,66 @@ class CurveLimit:
     return self.cap
 
 
+# Plan brake, the Mazda's. The model's request reads its plan about 1 s ahead, and its plans brake gently first and
+# harder later: drive 9, the request was 45% of the braking its plan implied when that was gentle, 85-90% when firm,
+# and a red light the plan showed from 187 m at 45 mph got -0.4 to -0.6 until 2 s later, then braking the driver
+# finished. When the plan drops well under the speed now (under PLAN_BRAKE_DROP_FRAC of it, or PLAN_BRAKE_DROP_MIN
+# under), the braking its 6 or 10 s implies, times the mode's gain, caps the request, at most PLAN_BRAKE_FLOOR, eased
+# in and out. Off, gentle or standard, tapped on the screen (MazdaPlanBrake); off, it's worked out at standard for
+# the log. planbrake_sim: every red light seen early or as in drive 9 stopped at the line at standard (-1.1 to -2.3
+# against -2.9 to -3.0 and running it without), a plan that clears costs 4-9 mph more, a 0.5 s flicker nothing
+PLAN_BRAKE_GAINS = (0., 0.7, 1.0)  # off, gentle, standard
+PLAN_BRAKE_SHADOW = 2  # the mode worked out for the log while off
+PLAN_BRAKE_DROP_FRAC, PLAN_BRAKE_DROP_MIN = 0.5, 5.  # the plan's speed in 10 s: under this of ours, or m/s under
+PLAN_BRAKE_MIN_SPEED = 3.  # m/s, under it the model's own stop and the MPC's leads
+PLAN_BRAKE_FLOOR = -1.5  # m/s^2
+PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RATE_UP = 0.8, 0.5  # m/s^3
+PLAN_BRAKE_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
+
+
+def plan_implied_accel(v_ego: float, model) -> float | None:
+  """m/s^2, the braking the model's plan implies over 6 or 10 s (the firmer), None without a plan"""
+  times, speeds = np.array(model.velocity.t), np.array(model.velocity.x)
+  if not len(times) or len(speeds) != len(times) or times[-1] < 10.:
+    return None
+  return float(min((np.interp(6., times, speeds) - v_ego) / 6., (np.interp(10., times, speeds) - v_ego) / 10.))
+
+
+def path_lat_accel(model) -> float:
+  """m/s^2, the most sideways accel on the model's whole path: whether a planned slowdown is for a bend"""
+  rate = getattr(model, 'orientationRate', None)
+  speeds = np.array(model.velocity.x)
+  if rate is None or not len(speeds) or len(rate.z) != len(speeds):
+    return 0.0
+  return float(np.max(np.abs(np.array(rate.z) * speeds)))
+
+
+class PlanBrake:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.cap = None
+
+  def reset(self):
+    self.cap = None
+
+  def update(self, v_ego, model, a_now, gain):
+    """The cap on the request, None for none. a_now: the request it starts from"""
+    target = None
+    implied = plan_implied_accel(v_ego, model)
+    if implied is not None and v_ego > PLAN_BRAKE_MIN_SPEED:
+      v10 = float(np.interp(10., model.velocity.t, model.velocity.x))
+      if v10 < PLAN_BRAKE_DROP_FRAC * v_ego or v10 < v_ego - PLAN_BRAKE_DROP_MIN:
+        target = max(gain * implied, PLAN_BRAKE_FLOOR)
+    if target is not None:
+      start = min(a_now, PLAN_BRAKE_RELEASE) if self.cap is None else self.cap
+      self.cap = float(np.clip(target, start - PLAN_BRAKE_RATE_DOWN * self.dt, start + PLAN_BRAKE_RATE_UP * self.dt))
+    elif self.cap is not None:
+      self.cap += PLAN_BRAKE_RATE_UP * self.dt
+      if self.cap >= PLAN_BRAKE_RELEASE:
+        self.cap = None
+    return self.cap
+
+
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
                         glided_accel: float, caps: tuple[str, ...] = ("closing",)) -> str:
   """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, then caps"""
