@@ -11,7 +11,8 @@ from openpilot.system.ui.widgets import Widget
 
 # debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
 # what set the acceleration, after the way it's planned: "pull" (the set-speed pull) or "blend" (blended). Tapping it
-# switches the two (MazdaLongBlended)
+# switches the two (MazdaLongBlended). Under it the plan brake's mode, tapped through off, gentle and standard
+# (MazdaPlanBrake)
 SOURCE_COLORS = {
   'model': (255, 255, 255),
   'pull': (51, 204, 102),  # the set speed lifted the model's request
@@ -20,20 +21,34 @@ SOURCE_COLORS = {
   'lead': (255, 170, 40),
   'closing': (190, 120, 255),  # gliding or braking gently for a lead it's closing in on at highway speed
   'curve': (255, 120, 200),  # slowing early for a bend ahead, e.g. an exit ramp
+  'plan': (255, 90, 90),  # braking for a stop or slowdown the model's plan shows ahead
 }
+PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std')
+PLAN_BRAKE_MODES = len(PLAN_BRAKE_NAMES)
+PLAN_FONT_SIZE = 24
+PLAN_GAP = 10  # px between the two labels
 SOURCE_FONT_SIZE = 28
 SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confidence ball
 SOURCE_TOP = 12
 SOURCE_PAD = 6
 SOURCE_TAP_PAD = 24  # px around the label that still counts as a tap on it
 _source_rect: rl.Rectangle | None = None  # where the label was last drawn, None while it isn't
+_plan_rect: rl.Rectangle | None = None  # and the plan brake's
+
+
+def _hit(r: rl.Rectangle | None, pos, pad_y: float) -> bool:
+  return r is not None and (r.x - SOURCE_TAP_PAD <= pos.x <= r.x + r.width + SOURCE_TAP_PAD and
+                            r.y - pad_y <= pos.y <= r.y + r.height + pad_y)
 
 
 def long_source_tapped(pos) -> bool:
-  """A tap on the source label switches the set-speed pull and blended"""
-  r = _source_rect
-  if r is None or not (r.x - SOURCE_TAP_PAD <= pos.x <= r.x + r.width + SOURCE_TAP_PAD and
-                       r.y - SOURCE_TAP_PAD <= pos.y <= r.y + r.height + SOURCE_TAP_PAD):
+  """A tap on the source label switches the set-speed pull and blended, on the plan brake's steps its mode"""
+  pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
+  if _hit(_plan_rect, pos, pad_y):
+    mode = ui_state.sm["longitudinalSource"].planBrakeMode
+    ui_state.params.put("MazdaPlanBrake", (mode + 1) % PLAN_BRAKE_MODES)
+    return True
+  if not _hit(_source_rect, pos, SOURCE_TAP_PAD if _plan_rect is None else pad_y):
     return False
   ui_state.params.put_bool("MazdaLongBlended", not ui_state.sm["longitudinalSource"].blended)
   return True
@@ -41,8 +56,8 @@ def long_source_tapped(pos) -> bool:
 
 def draw_long_source(rect: rl.Rectangle) -> None:
   """The source label for the camera view in rect"""
-  global _source_rect
-  _source_rect = None
+  global _source_rect, _plan_rect
+  _source_rect = _plan_rect = None
   stock_acc = ui_state.sm['stockAcc']
   if not (ui_state.started and stock_acc.followBars > 0 and str(stock_acc.owner) == 'openpilot' and
           ui_state.received_since_started('longitudinalSource')):
@@ -59,6 +74,16 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   rl.draw_rectangle_rounded(_source_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
   r, g, b = SOURCE_COLORS.get(source, SOURCE_COLORS['model'])
   rl.draw_text_ex(font, text, rl.Vector2(x, y), SOURCE_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
+
+  mode = min(long_source.planBrakeMode, PLAN_BRAKE_MODES - 1)
+  text = PLAN_BRAKE_NAMES[mode]
+  size = measure_text_cached(font, text, PLAN_FONT_SIZE)
+  x = rect.x + rect.width - SOURCE_RIGHT - size.x
+  y = _source_rect.y + _source_rect.height + PLAN_GAP + SOURCE_PAD / 2
+  _plan_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
+  rl.draw_rectangle_rounded(_plan_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+  r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
+  rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
 
 class LongIndicator(Widget):
