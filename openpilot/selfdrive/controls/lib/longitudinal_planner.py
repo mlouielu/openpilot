@@ -8,8 +8,8 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, \
-  ClosingGlide, CurveLimit, CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, \
-  coast_accel, longitudinal_source
+  ClosingGlide, CurveLimit, CutInSoftening, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
+  SetSpeedLowered, SetSpeedPull, coast_accel, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -52,6 +52,7 @@ class LongitudinalPlanner:
     mazda_long = self.set_speed_pull is not None
     self.cut_in = CutInSoftening() if mazda_long else None
     self.lead_smoothing = LeadSmoothing() if mazda_long else None
+    self.lead_speed = LeadSpeedFilter() if mazda_long else None  # the MPC sees the camera's lead speed filtered
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
     self.set_lowered = SetSpeedLowered()  # and coasts when the driver lowers the set speed
@@ -102,6 +103,7 @@ class LongitudinalPlanner:
       if self.cut_in is not None:
         self.cut_in.reset()
         self.lead_smoothing.reset()
+        self.lead_speed.reset()
       if self.closing_glide is not None:
         self.closing_glide.reset()
         self.curve_limit.reset()
@@ -120,9 +122,12 @@ class LongitudinalPlanner:
     bars = self.mazda_follow.bars()
     t_follow = follow_time(bars) if bars is not None else None
     stop_distance = STOP_DISTANCE_M if bars is not None else None
+    radar = sm['radarState']
+    if self.lead_speed is not None:
+      radar = RadarView(radar, self.lead_speed.update(radar.leadOne, v_ego))
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality, t_follow=t_follow, stop_distance=stop_distance)
+      self.mpc.update(sm['modelV2'], radar, personality=personality, t_follow=t_follow, stop_distance=stop_distance)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
       self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow, stop_distance=stop_distance)

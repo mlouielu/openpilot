@@ -1,10 +1,12 @@
 import itertools
 from types import SimpleNamespace
 
+import numpy as np
+
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, LeadSmoothing, OutputSmoother
+  ClosingGlide, CutInSoftening, LeadSmoothing, LeadSpeedFilter, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
@@ -80,7 +82,7 @@ class TestClosingGlide:
 
   def test_glides_then_brakes_gently(self):
     v = 70 * MPH
-    caps = self.run(ClosingGlide(), 8., v, 75., v - 3.)  # room to the bar's gap gone in ~10 s
+    caps = self.run(ClosingGlide(), 8., v, 85., v - 4.)  # beyond the bar + 1 s, its room gone in ~11 s
     assert caps[0] is not None and caps[0] <= 0.3  # no more than the gas it had
     assert max(c for c in caps[40:]) <= 0.  # no gas once it's on
     assert CLOSING_FLOOR <= min(caps) < -0.1  # a gentle brake as the room runs out
@@ -171,4 +173,26 @@ class TestLeadSmoothing:
     sm.update(0.3, True, v, lead(2.5 * v, v), 1.4)
     assert sm.update(-0.6, True, v, lead(2.5 * v, v), 1.4) == -0.6  # firm braking
     assert sm.update(0.4, False, v, lead(2.5 * v, v), 1.4) == 0.4  # not the MPC's lead
+
+
+class TestLeadSpeedFilter:
+  def test_noise_is_filtered(self):
+    f = LeadSpeedFilter()
+    rng = np.random.default_rng(0)
+    seen = [f.update(lead(50., 25. + rng.normal(0., 1.)), 25.).vLead for _ in range(round(20. / DT_MDL))]
+    assert np.std(seen[40:]) < 0.35  # from 1 m/s
+
+  def test_real_braking_comes_through(self):
+    f = LeadSpeedFilter()
+    for _ in range(round(5. / DT_MDL)):
+      f.update(lead(50., 25.), 25.)
+    out = [f.update(lead(50., 20.), 25.).vLead for _ in range(round(1. / DT_MDL))]
+    assert out[-1] < 21.  # 5 m/s slower for a second: followed, not filtered out
+
+  def test_new_lead_starts_from_its_own(self):
+    f = LeadSpeedFilter()
+    for _ in range(round(5. / DT_MDL)):
+      f.update(lead(60., 25.), 25.)
+    assert f.update(lead(30., 18.), 25.).vLead == 18.  # cut in 30 m nearer
+    assert f.update(NO_LEAD, 25.) is NO_LEAD
 

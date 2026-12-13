@@ -307,6 +307,59 @@ class CutInSoftening:
     return a_mpc + safe * (self.floor - a_mpc)
 
 
+# Lead speed filter, the Mazda's. The camera's estimate of a lead's speed jumps about +-1.5 m/s from second to second,
+# and at the bar's gap the MPC answers each jump (follow_sim: 55-75 request reversals a minute). The MPC gets the lead's
+# speed low-passed over LEAD_SPEED_TAU; a reading LEAD_SPEED_DROP under it for LEAD_SPEED_DROP_TIME, the lead really
+# braking, is followed within LEAD_SPEED_FAST_TAU. A new lead starts from its own reading
+LEAD_SPEED_TAU = 1.0  # s
+LEAD_SPEED_FAST_TAU = 0.2  # s
+LEAD_SPEED_DROP = 2.0  # m/s
+LEAD_SPEED_DROP_TIME = 0.3  # s
+
+
+class LeadView:
+  """a lead with its speed replaced, for the MPC"""
+  def __init__(self, lead, v_lead, v_ego):
+    self._lead = lead
+    self.vLead = v_lead
+    self.vRel = v_lead - v_ego
+
+  def __getattr__(self, name):
+    return getattr(self._lead, name)
+
+
+class RadarView:
+  """a radarState with its first lead replaced, for the MPC"""
+  def __init__(self, radar, lead_one):
+    self.leadOne = lead_one
+    self.leadTwo = radar.leadTwo
+
+
+class LeadSpeedFilter:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.v = None
+    self.drop_time = 0.
+    self.new_lead = NewLead(dt)
+
+  def reset(self):
+    self.v = None
+    self.drop_time = 0.
+    self.new_lead.reset()
+
+  def update(self, lead, v_ego):
+    """the lead for the MPC, its speed filtered"""
+    d = lead.dRel if lead.present else None
+    if self.new_lead.update(d) or self.v is None:
+      self.v, self.drop_time = lead.vLead, 0.
+    if d is None:
+      return lead
+    self.drop_time = self.drop_time + self.dt if lead.vLead < self.v - LEAD_SPEED_DROP else 0.
+    tau = LEAD_SPEED_FAST_TAU if self.drop_time >= LEAD_SPEED_DROP_TIME else LEAD_SPEED_TAU
+    self.v += (lead.vLead - self.v) * self.dt / (tau + self.dt)
+    return LeadView(lead, self.v, v_ego)
+
+
 # Lead smoothing, the Mazda's. The camera's estimate of a lead's speed jumps +-1.5 m/s from second to second, and the
 # MPC following it asks for -0.05 to +0.35 and back every few seconds, felt in blend where it drives. With room
 # behind the lead its request is smoothed, the faster the firmer it brakes; near the bar's gap, or from
@@ -345,6 +398,7 @@ CLOSING_ON, CLOSING_OFF = 1.5, 0.3  # m/s closing
 # camera's estimate of its speed jumping +-2 m/s, shouldn't hold the gas off against the set-speed pull
 CLOSING_TIME_ON, CLOSING_TIME_OFF = 12., 20.  # s to use up the room
 CLOSING_TAU = 2.  # s, the closing speed's filter
+CLOSING_BEYOND_BAR = 1.0  # s: it starts only this far beyond the bar's gap; nearer, following is the MPC's
 CLOSING_HOLD = 2.  # s it stays on at least
 CLOSING_MARGIN = 1.5
 CLOSING_MIN_ROOM = 5.  # m
@@ -384,7 +438,7 @@ class ClosingGlide:
     time_left = room / closing if closing > 0.1 else float('inf')
     if d is None or w == 0.:
       self.on = False
-    elif not self.on and self.closing.x > CLOSING_ON and time_left < CLOSING_TIME_ON:
+    elif not self.on and self.closing.x > CLOSING_ON and time_left < CLOSING_TIME_ON and d > (t_follow + CLOSING_BEYOND_BAR) * v_ego:
       self.on, self.on_time = True, 0.
     elif self.on:
       self.on_time += self.dt
