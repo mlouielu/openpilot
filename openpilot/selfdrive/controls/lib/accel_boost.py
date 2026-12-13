@@ -347,8 +347,10 @@ class CutInSoftening:
 # Lead braking, the Mazda's: the model's estimate of the lead's accel (aLeadK) under this, or closing in on it
 # needing real braking (a stopped car, a jam's end), and the noise-calming
 # layers below (the lead speed filter, the gap dead band, lead smoothing, the output smoother) let go at once, so
-# none of them delays braking for a lead that really brakes (follow_sim: a lead braking at -4 from the bar's gap)
-LEAD_BRAKING = -1.0  # m/s^2
+# none of them delays braking for a lead that really brakes (follow_sim: a lead braking at -4 from the bar's gap).
+# exploit_sim: a lead braking at -0.6 to -0.95 for seconds, under -1.0 passed for steady, and the layers started braking
+# 3.25 s after it (upstream 1.2 s, the worst nearest at 1.3 s to collision, upstream 2.5 s); from -0.6, 1.55 s
+LEAD_BRAKING = -0.6  # m/s^2
 LEAD_BRAKING_GAP = 8.  # s: a lead farther than this doesn't count
 
 

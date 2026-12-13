@@ -275,6 +275,8 @@ class TestLeadBraking:
     v = 25.
     assert not lead_braking(lead(50., v), v)
     assert lead_braking(lead(50., v, -1.5), v)  # the model sees it braking
+    assert lead_braking(lead(50., v, -0.7), v)  # gently, for seconds, too
+    assert not lead_braking(lead(50., v, -0.4), v)  # easing off
     assert lead_braking(lead(30., 0.), 15.)  # a stopped car 30 m ahead at 34 mph
     assert not lead_braking(lead(50., v, -1.5), 5.)  # 10 s ahead at 11 mph: not yet
 
