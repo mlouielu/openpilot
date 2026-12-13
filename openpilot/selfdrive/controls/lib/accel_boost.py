@@ -364,14 +364,16 @@ class LeadSpeedFilter:
 # noise (follow_sim: 50-80 request reversals a minute at the bar, perfectly steady without the noise). Like a
 # production ACC's dead band: in a band around the bar's gap with the speeds about matched, its request fades to a
 # hold (0); out of the band, or asking to brake firmly, it comes back fast
-# s off the bar's gap (+ farther), around where the MPC settles with the noise: ~0.2 s nearer
-DEADBAND_GAP_IN, DEADBAND_GAP_OUT = (-0.30, 0.25), (-0.40, 0.40)
-# holding, it matches the lead's speed gently from a slow filter of the difference, so it doesn't drift nearer
-DEADBAND_HOLD_GAIN, DEADBAND_HOLD_MAX, DEADBAND_HOLD_TAU = 0.15, 0.2, 3.0  # 1/s, m/s^2, s
-DEADBAND_DV_IN, DEADBAND_DV_OUT = 1.0, 1.6  # m/s between the lead's speed (filtered) and ours: the filtered noise +-1
+# s off the bar's gap (+ farther), around where the MPC settles with the noise: ~0.2 s nearer. The gap may float in it:
+# the driver wants the request steady more than the gap exact
+DEADBAND_GAP_IN, DEADBAND_GAP_OUT = (-0.35, 0.45), (-0.45, 0.65)
+# holding, it matches the lead's speed gently from a slow filter of the difference, so it doesn't drift nearer; the
+# speed difference for the band is that slow one too, the camera's noise not flipping it in and out
+DEADBAND_HOLD_GAIN, DEADBAND_HOLD_MAX, DEADBAND_HOLD_TAU = 0.12, 0.2, 3.0  # 1/s, m/s^2, s
+DEADBAND_DV_IN, DEADBAND_DV_OUT = 0.8, 1.5  # m/s between the lead's speed and ours, slowly filtered
 DEADBAND_FIRM = -0.5  # m/s^2: the MPC asking for this or harder leaves the band
 DEADBAND_NEAR = 1.0  # s over the bar's gap: a lead farther than this isn't followed yet
-DEADBAND_IN_TIME, DEADBAND_OUT_TIME = 1.0, 0.3  # s to fade in and out
+DEADBAND_IN_TIME, DEADBAND_OUT_TIME = 1.0, 1.0  # s to fade in and out (firm braking: at once)
 DEADBAND_STOP_DISTANCE = 4.  # m, the MPC's at equal speeds: the bar's time x speed + this
 
 
@@ -398,9 +400,9 @@ class GapDeadband:
       if lead.dRel > (t_follow + DEADBAND_NEAR) * v_ego or a_mpc <= DEADBAND_FIRM:
         self.inside = False
       elif self.inside:
-        self.inside = DEADBAND_GAP_OUT[0] < err < DEADBAND_GAP_OUT[1] and abs(dv) < DEADBAND_DV_OUT
+        self.inside = DEADBAND_GAP_OUT[0] < err < DEADBAND_GAP_OUT[1] and abs(self.dv) < DEADBAND_DV_OUT
       else:
-        self.inside = DEADBAND_GAP_IN[0] < err < DEADBAND_GAP_IN[1] and abs(dv) < DEADBAND_DV_IN
+        self.inside = DEADBAND_GAP_IN[0] < err < DEADBAND_GAP_IN[1] and abs(self.dv) < DEADBAND_DV_IN
     if self.inside:
       self.w = min(self.w + self.dt / DEADBAND_IN_TIME, 1.)
     elif a_mpc <= DEADBAND_FIRM:

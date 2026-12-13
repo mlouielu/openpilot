@@ -215,10 +215,20 @@ class TestGapDeadband:
   def test_leaves_when_the_gap_or_speed_is_off(self):
     db = GapDeadband()
     self.hold(db, 0.1, -0.2)
-    assert self.hold(db, -0.3, -0.6, seconds=0.5)[-1] == -0.3  # too near
+    assert self.hold(db, -0.3, -0.6, seconds=1.5)[-1] == -0.3  # too near: let go over a second
     db = GapDeadband()
     self.hold(db, 0.1, -0.2)
-    assert self.hold(db, -0.3, -0.2, dv=-2., seconds=0.5)[-1] == -0.3  # the lead 2 m/s slower
+    out = self.hold(db, -0.3, -0.2, dv=-2., seconds=7.)  # the lead 2 m/s slower, for real: seen in a few seconds
+    assert out[-1] == -0.3 and min(out) >= -0.3
+
+  def test_noise_doesnt_flip_it(self):
+    db = GapDeadband()
+    rng = np.random.default_rng(0)
+    self.hold(db, 0.1, -0.2)
+    v = 24.
+    d = 1.4 * v + 4. - 0.2 * v
+    out = [db.update(0.1 * rng.normal(), True, v, lead(d, v + 1.2 * rng.normal()), 1.4) for _ in range(round(20. / DT_MDL))]
+    assert max(abs(o) for o in out) < 0.15  # the camera's +-1.2 m/s: still holding
 
   def test_far_lead_isnt_followed_yet(self):
     db = GapDeadband()
