@@ -820,6 +820,41 @@ class PlanBrake:
     return max(-float(np.interp(need, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V)) * need, PLAN_BRAKE_FLOOR)
 
 
+# Slow hint, the Mazda's. The driver sees what the model can't yet, a stop past its view, or a yellow light it would
+# drive through, and says so with RES (MazdaLong): a glide caps the request at PLAN_BRAKE_GLIDE_ACCEL; a stop brakes
+# from SLOW_HINT_STOP_START, building by SLOW_HINT_STOP_RAMP per s to PLAN_BRAKE_FLOOR, as the driver's own stops
+# build (0.6, 1.1, 1.3 over their thirds, drives 2-12); eased in and out like the plan brake
+SLOW_HINT_STOP_START = 0.8  # m/s^2
+SLOW_HINT_STOP_RAMP = 0.2  # m/s^3
+
+
+class SlowHint:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.cap = None
+    self.hint = "none"
+    self.t = 0.
+
+  def update(self, hint: str, a_now: float) -> float | None:
+    """The cap on the request for the hint, as custom.StockAcc.SlowHint, None for none. a_now: the request it starts from"""
+    if hint != self.hint:
+      self.hint, self.t = hint, 0.
+    target = None
+    if hint == "glide":
+      target = PLAN_BRAKE_GLIDE_ACCEL
+    elif hint == "stop":
+      target = max(-(SLOW_HINT_STOP_START + SLOW_HINT_STOP_RAMP * self.t), PLAN_BRAKE_FLOOR)
+      self.t += self.dt
+    if target is not None:
+      start = min(a_now, PLAN_BRAKE_RELEASE) if self.cap is None else self.cap
+      self.cap = float(np.clip(target, start - PLAN_BRAKE_RATE_DOWN * self.dt, start + PLAN_BRAKE_RATE_UP * self.dt))
+    elif self.cap is not None:
+      self.cap += PLAN_BRAKE_RATE_UP * self.dt
+      if self.cap >= PLAN_BRAKE_RELEASE:
+        self.cap = None
+    return self.cap
+
+
 # Final stop, the Mazda's. The car is held once it's under 0.3 m/s or the model says it should stop, which it says at
 # ~0.5 mph. Below ~2 mph the model's own request fades to -0.45..-0.25 and the car crept at ~1 mph until then: route
 # 33 took 1.9-3.2 s from 3 mph to rest at three stops, ~1 s at two where the model braked firmly to the end. Under

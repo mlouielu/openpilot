@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  PLAN_BRAKE_SHADOW, PlanBrake, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
+  PLAN_BRAKE_SHADOW, PlanBrake, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
   path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -61,6 +61,7 @@ class LongitudinalPlanner:
     self.plan_brake = PlanBrake() if mazda_long else None  # and, switched on the screen, for a stop the model's plan shows
     self.mazda_plan_brake = MazdaPlanBrake(CP, Params())
     self.final_stop = mazda_long  # and brakes on through the last of a stop instead of creeping to the hold
+    self.slow_hint = SlowHint() if mazda_long else None  # and glides or stops when the driver hints at it with RES
     self.plan_brake_log = (0, float('nan'), float('nan'), 0.)  # mode, cap, implied, path sideways accel
     self.set_lowered = SetSpeedLowered()  # and slows as upstream does when the driver lowers the set speed
     # and the request changes no faster than its stock MRCC's, across the switches between them
@@ -236,6 +237,11 @@ class LongitudinalPlanner:
       implied = plan_implied_accel(v_ego, sm['modelV2'])
       self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
                              path_lat_accel(sm['modelV2']))
+    if self.slow_hint is not None:
+      cap = self.slow_hint.update(str(sm['stockAcc'].slowHint), a_prev)
+      if cap is not None:
+        candidates.append((cap, LongitudinalPlanSource.e2e, should_stop(v_ego, cap)))
+        caps.append("hint")
     if self.final_stop:
       cap = final_stop_accel(v_ego, output_a_target_unpulled, sm['modelV2'])
       if cap is not None:

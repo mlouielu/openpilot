@@ -12,6 +12,13 @@ MAZDA_CRZ_CTRL = 540  # 0x21c
 TAKEOVER_HOLD_S = 2.0
 POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
 PENDING_TIMEOUT_S = 60.  # asked to take over: wait this long for stock cruise to be cancelled
+# RES while openpilot drives is the driver's hint to slow down: a glide, or pressed again this soon a stop; again
+# later calls it off, as do the gas and disengaging. A glide lasts SLOW_HINT_GLIDE_S, a stop until the car is nearly
+# stopped. Under SLOW_HINT_MIN_SPEED RES is left to resume from a stop
+SLOW_HINT_DOUBLE_S = 1.0
+SLOW_HINT_GLIDE_S = 10.
+SLOW_HINT_MIN_SPEED = 1.  # m/s
+SLOW_HINT_STOPPED = 0.3  # m/s, the hold has it
 # a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
 MOVING_TAKEOVER_MAX_KPH = 130.
 # handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
@@ -48,7 +55,8 @@ def lead_distance_level(level: int, gap_s: float) -> int:
 
 class MazdaLong:
   """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot, ending
-  whichever cruise is engaged; disengaging only disengages. The distance buttons step the stock 4 bars of following time"""
+  whichever cruise is engaged; disengaging only disengages. The distance buttons step the stock 4 bars of following time,
+  and RES while openpilot drives hints at a glide or a stop"""
   def __init__(self, CP: car.CarParams, bars: int = DEFAULT_BARS):
     self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
     self.bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
@@ -60,13 +68,17 @@ class MazdaLong:
     self.radar_booting = False  # handed back, until the radar first takes SET again
     self._boot_ns = 0
     self._radar_owned_prev = False
+    self.slow_hint = "none"  # as custom.StockAcc.SlowHint
+    self._hint_ns = 0
+    self._res_down = False
 
   def lead_level(self, gap_s: float | None) -> int | None:
     """The cluster's lead distance for the time gap to the lead, None when there is no gap to go by"""
     self._lead_level = 0 if gap_s is None else lead_distance_level(self._lead_level, gap_s)
     return self._lead_level or None
 
-  def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool) -> None:
+  def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool, v_ego: float = 0.,
+             gas: bool = False) -> None:
     if not self.enabled or not can_list:
       return
 
@@ -78,6 +90,10 @@ class MazdaLong:
           # each button with its inverted copy
           self._button("less", bool(dat[0] & 0x80) and not dat[1] & 0x01, nanos, cc_enabled, radar_owned)
           self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, cc_enabled, radar_owned)
+          res = bool(dat[0] & 0x04) and not dat[2] & 0x08
+          if res and not self._res_down:
+            self._hint_pressed(nanos, cc_enabled and radar_owned, v_ego)
+          self._res_down = res
         elif address == MAZDA_CRZ_INFO and self.radar_booting and len(dat) > 4 and dat[4] & 0x04:
           self.radar_booting = False  # ACC_SET_ALLOWED: ready
         elif address == MAZDA_CRZ_CTRL and not radar_owned:
@@ -94,6 +110,18 @@ class MazdaLong:
 
     if self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
       self.want_openpilot = False  # stock cruise never ended
+
+    if not (cc_enabled and radar_owned) or gas or (self.slow_hint == "stop" and v_ego < SLOW_HINT_STOPPED) or \
+       (self.slow_hint == "glide" and can_list[-1][0] - self._hint_ns > SLOW_HINT_GLIDE_S * 1e9):
+      self.slow_hint = "none"
+
+  def _hint_pressed(self, nanos: int, driving: bool, v_ego: float) -> None:
+    if self.slow_hint == "glide" and nanos - self._hint_ns < SLOW_HINT_DOUBLE_S * 1e9:
+      self.slow_hint = "stop"
+    elif self.slow_hint != "none":
+      self.slow_hint = "none"
+    elif driving and v_ego > SLOW_HINT_MIN_SPEED:
+      self.slow_hint, self._hint_ns = "glide", nanos
 
   def _button(self, name: str, pressed: bool, nanos: int, cc_enabled: bool, radar_owned: bool) -> None:
     since = self._pressed[name]

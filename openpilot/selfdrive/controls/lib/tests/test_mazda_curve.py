@@ -7,7 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, \
   PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_GLIDE_SHARE_BP, PLAN_BRAKE_GLIDE_SHARE_V, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
-  SET_LOWERED_TIME, CurveLimit, PlanBrake, SetSpeedLowered, curve_accel, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
+  SET_LOWERED_TIME, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, longitudinal_source, \
+  path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -145,6 +146,19 @@ class TestPlanBrake:
     assert final_stop_accel(2., -0.3, plan(2., 0., over=2.)) is None  # faster: the model's and the plan brake's
     assert final_stop_accel(0.3, 0.5, plan(0.3, 3.)) is None  # pulling away
     assert final_stop_accel(0., -0.1, plan(0., 0.)) is None  # at rest: the hold's
+
+  def test_slow_hint_glides_or_stops(self):
+    sh = SlowHint()
+    caps = [sh.update("glide", 0.4) for _ in range(round(2. / DT_MDL))]
+    assert min(np.diff(caps)) >= -PLAN_BRAKE_RATE_DOWN * DT_MDL - 1e-9 and caps[-1] == PLAN_BRAKE_GLIDE_ACCEL  # eased in
+    stop = [sh.update("stop", 0.) for _ in range(round(10. / DT_MDL))]
+    assert -SLOW_HINT_STOP_START - 0.4 < stop[round(1.5 / DT_MDL)] < -SLOW_HINT_STOP_START + 0.1  # from the start's braking ...
+    assert stop[-1] == PLAN_BRAKE_FLOOR  # ... building to the floor
+    cap = sh.update("none", 0.)
+    assert cap is not None and cap > PLAN_BRAKE_FLOOR  # called off: let go gently
+    for _ in range(round(5. / DT_MDL)):
+      cap = sh.update("none", 0.)
+    assert cap is None
 
   def test_not_at_a_crawl(self):
     assert settle(PlanBrake(), 2.5, plan(2.5, 0.), STANDARD) is None  # the model's own stop and the MPC's

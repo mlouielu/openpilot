@@ -1,14 +1,16 @@
 from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
-                                             TAKEOVER_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, lead_distance_level
+                                             SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
+                                             lead_distance_level
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
 
-def btns(less: bool = False, more: bool = False) -> CanData:
-  # each button with its inverted copy: DISTANCE_LESS bit 7 / bit 8, DISTANCE_MORE bit 6 / bit 23
-  return CanData(MAZDA_CRZ_BTNS, bytes([0x80 * less | 0x40 * more, 0x01 * (not less), 0x80 * (not more), 0, 0, 0, 0, 0]), MAZDA_PT_BUS)
+def btns(less: bool = False, more: bool = False, res: bool = False) -> CanData:
+  # each button with its inverted copy: DISTANCE_LESS bit 7 / bit 8, DISTANCE_MORE bit 6 / bit 23, RES bit 2 / bit 19
+  return CanData(MAZDA_CRZ_BTNS, bytes([0x80 * less | 0x40 * more | 0x04 * res, 0x01 * (not less), 0x80 * (not more) | 0x08 * (not res),
+                                        0, 0, 0, 0, 0]), MAZDA_PT_BUS)
 
 
 def crz_ctrl(setting: int) -> CanData:
@@ -26,15 +28,83 @@ class Car:
     self.t = 0
     self.enabled = False
     self.owned = False
+    self.v = 0.
+    self.gas = False
 
   def step(self, *frames: CanData, seconds: float = 0.1) -> None:
     for _ in range(round(seconds * 1e9 / DT_NS)):
       self.t += DT_NS
-      self.ml.update([(self.t, list(frames))], self.enabled, self.owned)
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas)
 
   def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
     self.step(btns(less, more), seconds=held_s)
     self.step(btns())
+
+
+def driving() -> Car:
+  c = Car()
+  c.enabled = c.owned = True
+  c.v = 12.
+  c.step()
+  return c
+
+
+def res(c: Car) -> None:
+  c.step(btns(res=True), seconds=0.2)
+  c.step(btns())
+
+
+class TestSlowHint:
+  def test_res_glides_twice_stops_again_calls_off(self):
+    c = driving()
+    res(c)
+    assert c.ml.slow_hint == "glide"
+    res(c)
+    assert c.ml.slow_hint == "stop"
+    c.step(seconds=SLOW_HINT_DOUBLE_S + 0.5)
+    res(c)
+    assert c.ml.slow_hint == "none"
+
+  def test_glide_runs_out(self):
+    c = driving()
+    res(c)
+    c.step(seconds=SLOW_HINT_GLIDE_S - 1.)
+    assert c.ml.slow_hint == "glide"
+    c.step(seconds=1.5)
+    assert c.ml.slow_hint == "none"
+
+  def test_a_slow_second_press_calls_the_glide_off(self):
+    c = driving()
+    res(c)
+    c.step(seconds=SLOW_HINT_DOUBLE_S + 0.2)
+    res(c)
+    assert c.ml.slow_hint == "none"
+
+  def test_stop_ends_at_the_hold(self):
+    c = driving()
+    res(c)
+    res(c)
+    c.v = 0.2
+    c.step()
+    assert c.ml.slow_hint == "none"
+
+  def test_gas_or_disengaging_calls_it_off(self):
+    for what in ("gas", "enabled"):
+      c = driving()
+      res(c)
+      setattr(c, what, what == "gas")
+      c.step()
+      assert c.ml.slow_hint == "none"
+
+  def test_not_at_a_stop_or_disengaged(self):
+    c = driving()
+    c.v = 0.5  # RES resumes from the hold
+    res(c)
+    assert c.ml.slow_hint == "none"
+    c = Car()
+    c.v = 12.
+    res(c)
+    assert c.ml.slow_hint == "none"
 
 
 class TestMazdaLong:

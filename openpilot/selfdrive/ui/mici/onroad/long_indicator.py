@@ -23,6 +23,7 @@ SOURCE_COLORS = {
   'curve': (255, 120, 200),  # slowing early for a bend ahead, e.g. an exit ramp
   'plan': (255, 90, 90),  # braking for a stop or slowdown the model's plan shows ahead
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
+  'hint': (255, 200, 60),  # the glide or stop asked for with RES
 }
 PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std')
 PLAN_BRAKE_MODES = len(PLAN_BRAKE_NAMES)

@@ -186,7 +186,7 @@ class Car:
     radar = getattr(self.CI.CS, "radar", None)
     bars = self.mazda_long.bars
     self.radar_owned = bool(radar is not None and radar.owned)
-    self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned)
+    self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed)
     if self.mazda_long.bars != bars:
       self.params.put("MazdaFollowBars", self.mazda_long.bars)
 
@@ -262,6 +262,7 @@ class Car:
     if self.mazda_long.enabled:
       sa_send.stockAcc.owner = self.mazda_long.owner(self.radar_owned)
       sa_send.stockAcc.followBars = self.mazda_long.bars
+      sa_send.stockAcc.slowHint = self.mazda_long.slow_hint
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

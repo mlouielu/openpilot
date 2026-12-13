@@ -23,6 +23,13 @@ struct StockAcc @0xaedffd8f31e7b55d {
   leadDistanceBars @4 :UInt8;  # how close it is: 0 none, 1 farthest to 5 nearest
   owner @5 :Owner;  # who controls speed on a car that switches between stock ACC and openpilot longitudinal
   followBars @6 :UInt8;  # openpilot longitudinal's distance bars there, 1 to 4
+  slowHint @7 :SlowHint;  # the driver's hint to slow down, RES while openpilot drives
+
+  enum SlowHint {
+    none @0;
+    glide @1;  # RES: glide, no gas, for a stop the model can't see yet
+    stop @2;  # RES twice quickly: brake to a stop, e.g. at a yellow light the model would drive through
+  }
 
   enum Owner {
     stock @0;
@@ -65,6 +72,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
     curve @6;  # the curve limit's cap, for a bend on the model's path ahead, e.g. an exit ramp
     plan @7;  # the plan brake's cap, for a stop or slowdown the model's plan shows ahead
     stop @8;  # the final stop's cap, braking on through the last of a stop to the hold
+    hint @9;  # the driver's slow hint, a glide or a stop asked for with RES
   }
 }
 
