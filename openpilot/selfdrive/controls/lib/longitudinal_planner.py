@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, \
+from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
   SetSpeedLowered, SetSpeedPull, coast_accel, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
@@ -124,15 +124,17 @@ class LongitudinalPlanner:
     bars = self.mazda_follow.bars()
     t_follow = follow_time(bars) if bars is not None else None
     stop_distance = STOP_DISTANCE_M if bars is not None else None
+    # the MPC aims a little farther than the bar: with the camera's noise it settles nearer than it aims
+    t_follow_mpc = t_follow + DEADBAND_MPC_BIAS if t_follow is not None and self.gap_deadband is not None else t_follow
     radar = sm['radarState']
     if self.lead_speed is not None:
       radar = RadarView(radar, self.lead_speed.update(radar.leadOne, v_ego))
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], radar, personality=personality, t_follow=t_follow, stop_distance=stop_distance)
+      self.mpc.update(sm['modelV2'], radar, personality=personality, t_follow=t_follow_mpc, stop_distance=stop_distance)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow, stop_distance=stop_distance)
+      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=t_follow_mpc, stop_distance=stop_distance)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

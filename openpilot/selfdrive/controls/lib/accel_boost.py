@@ -364,9 +364,11 @@ class LeadSpeedFilter:
 # noise (follow_sim: 50-80 request reversals a minute at the bar, perfectly steady without the noise). Like a
 # production ACC's dead band: in a band around the bar's gap with the speeds about matched, its request fades to a
 # hold (0); out of the band, or asking to brake firmly, it comes back fast
-# s off the bar's gap (+ farther), around where the MPC settles with the noise: ~0.2 s nearer. The gap may float in it:
-# the driver wants the request steady more than the gap exact
-DEADBAND_GAP_IN, DEADBAND_GAP_OUT = (-0.35, 0.45), (-0.45, 0.65)
+# s behind the lead beyond the bar's time (+ farther): the gap floats behind the bar, not nearer; the driver wants the
+# request steady more than the gap exact. The MPC aims DEADBAND_MPC_BIAS farther than the bar, as with the camera's
+# noise it settles ~0.2 s nearer than it aims: at the bar's time + its stop distance then, inside the band
+DEADBAND_GAP_IN, DEADBAND_GAP_OUT = (0.0, 0.6), (-0.1, 0.8)
+DEADBAND_MPC_BIAS = 0.2  # s
 # holding, it matches the lead's speed gently from a slow filter of the difference, so it doesn't drift nearer; the
 # speed difference for the band is that slow one too, the camera's noise not flipping it in and out
 DEADBAND_HOLD_GAIN, DEADBAND_HOLD_MAX, DEADBAND_HOLD_TAU = 0.12, 0.2, 3.0  # 1/s, m/s^2, s
@@ -374,7 +376,6 @@ DEADBAND_DV_IN, DEADBAND_DV_OUT = 0.8, 1.5  # m/s between the lead's speed and o
 DEADBAND_FIRM = -0.5  # m/s^2: the MPC asking for this or harder leaves the band
 DEADBAND_NEAR = 1.0  # s over the bar's gap: a lead farther than this isn't followed yet
 DEADBAND_IN_TIME, DEADBAND_OUT_TIME = 1.0, 1.0  # s to fade in and out (firm braking: at once)
-DEADBAND_STOP_DISTANCE = 4.  # m, the MPC's at equal speeds: the bar's time x speed + this
 
 
 class GapDeadband:
@@ -394,7 +395,7 @@ class GapDeadband:
     if not (mpc_lead and lead.present and v_ego > 1.):
       self.inside = False
     else:
-      err = (lead.dRel - (t_follow * v_ego + DEADBAND_STOP_DISTANCE)) / v_ego  # s off the bar's gap
+      err = lead.dRel / v_ego - t_follow  # s behind the lead beyond the bar's time
       dv = lead.vLead - v_ego
       self.dv += (dv - self.dv) * self.dt / (DEADBAND_HOLD_TAU + self.dt)
       if lead.dRel > (t_follow + DEADBAND_NEAR) * v_ego or a_mpc <= DEADBAND_FIRM:

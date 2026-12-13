@@ -199,34 +199,34 @@ class TestLeadSpeedFilter:
 
 class TestGapDeadband:
   def hold(self, db, a_mpc, gap_s, dv=0., v=24., tf=1.4, seconds=2.):
-    d = (tf * v + 4.) + gap_s * v  # gap_s off the bar's gap
+    d = (tf + gap_s) * v  # gap_s behind the lead beyond the bar's time
     return [db.update(a_mpc, True, v, lead(d, v + dv), tf) for _ in range(round(seconds / DT_MDL))]
 
   def test_holds_at_the_bar(self):
     db = GapDeadband()
-    out = self.hold(db, 0.25, -0.2)  # the MPC answering noise where it settles
+    out = self.hold(db, 0.25, 0.2)  # the MPC answering noise where it settles, a little behind the bar
     assert abs(out[-1]) < 0.05
 
   def test_leaves_for_firm_braking(self):
     db = GapDeadband()
-    self.hold(db, 0.1, -0.2)
-    assert db.update(-0.6, True, 24., lead(1.2 * 24. + 4., 24.), 1.4) == -0.6  # at once, nothing held
+    self.hold(db, 0.1, 0.2)
+    assert db.update(-0.6, True, 24., lead(1.6 * 24., 24.), 1.4) == -0.6  # at once, nothing held
 
   def test_leaves_when_the_gap_or_speed_is_off(self):
     db = GapDeadband()
-    self.hold(db, 0.1, -0.2)
-    assert self.hold(db, -0.3, -0.6, seconds=1.5)[-1] == -0.3  # too near: let go over a second
+    self.hold(db, 0.1, 0.2)
+    assert self.hold(db, -0.3, -0.2, seconds=1.5)[-1] == -0.3  # nearer than the bar: let go over a second
     db = GapDeadband()
-    self.hold(db, 0.1, -0.2)
-    out = self.hold(db, -0.3, -0.2, dv=-2., seconds=7.)  # the lead 2 m/s slower, for real: seen in a few seconds
+    self.hold(db, 0.1, 0.2)
+    out = self.hold(db, -0.3, 0.2, dv=-2., seconds=7.)  # the lead 2 m/s slower, for real: seen in a few seconds
     assert out[-1] == -0.3 and min(out) >= -0.3
 
   def test_noise_doesnt_flip_it(self):
     db = GapDeadband()
     rng = np.random.default_rng(0)
-    self.hold(db, 0.1, -0.2)
+    self.hold(db, 0.1, 0.2)
     v = 24.
-    d = 1.4 * v + 4. - 0.2 * v
+    d = (1.4 + 0.2) * v
     out = [db.update(0.1 * rng.normal(), True, v, lead(d, v + 1.2 * rng.normal()), 1.4) for _ in range(round(20. / DT_MDL))]
     assert max(abs(o) for o in out) < 0.15  # the camera's +-1.2 m/s: still holding
 
