@@ -5,7 +5,7 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_MAX, GRADE_OFFSET_INIT, PULL_CLEAR_TIME, PULL_W_RISE, CatchUp, \
+from openpilot.selfdrive.controls.lib.accel_boost import BLEND_LAUNCH_V, CATCHUP_MAX, GRADE_OFFSET_INIT, PULL_CLEAR_TIME, PULL_W_RISE, CatchUp, \
   GradeEstimate, SetSpeedBlend, SetSpeedPull, longitudinal_source, stock_cruise_accel, stock_overspeed_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
@@ -114,6 +114,14 @@ class TestSetSpeedPull:
     assert abs(out[-1] - 0.2) < 1e-6  # ... to the MPC's, nearer than the stock curve (a lead at the bar)
     assert abs(blend.update(0.05, 2.0, v, vc, 2.0, model(v)) - stock_cruise_accel(v, vc)) < 1e-6  # no lead: the stock curve
     assert abs(blend.update(0.6, 2.0, v, vc, 0.0, model(v))) < 1e-9  # the model's hanging back doesn't count, nor its gas
+
+  def test_blend_pulls_away_as_the_model_asks(self):
+    vc = 30 * MPH
+    blend = SetSpeedBlend()
+    assert abs(blend.update(1.7, 2.0, 2 * MPH, vc, 2.9, model(2 * MPH, 1.5), grade=-0.04) - BLEND_LAUNCH_V[0]) < 1e-9  # not stock's +0.40
+    assert abs(blend.update(0.6, 2.0, 2 * MPH, vc, 2.9, model(2 * MPH, 0.6), grade=-0.04) - 0.6) < 1e-9  # no more than the model
+    assert abs(blend.update(1.7, 2.0, 2 * MPH, vc, 0.3, model(2 * MPH, 1.5)) - 0.3) < 1e-9  # a lead's MPC still caps it
+    assert abs(blend.update(1.7, 2.0, 25 * MPH, vc, 2.9, model(25 * MPH, 1.5)) - stock_cruise_accel(25 * MPH, vc)) < 1e-9  # then stock's
 
   def test_blend_following_ignores_the_models_hang_back(self):
     v, vc = 50 * MPH, 55 * MPH

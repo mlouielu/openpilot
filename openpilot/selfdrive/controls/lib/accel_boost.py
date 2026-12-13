@@ -232,6 +232,12 @@ class SetSpeedPull:
 BLEND_FOLLOW_DROP_BP = [2.0, 3.5]  # m/s the plan slows within 5 s, following
 BLEND_FOLLOW_BRAKE_BP = [-0.8, -0.45]  # m/s^2 the model asks for, following
 BLEND_FOLLOW_MARGIN = 0.3  # s over the bar's gap: following
+# Pulling away from a stop, the stock curve (measured cruising; stock MRCC only creeps off a stop) and its downhill cap
+# held the request at +0.40-0.8 while the model asked +1.3-1.8: 8 mph after 7 s (drives 11, 13), the car making
+# +0.1-0.3 of +0.40 off a stop on a 3-4% descent. The driver averages +1.0 over the first 4 s (93 launches, drives
+# 2-12). At a crawl blend lets the model's request through, up to this, faded out by the speed
+BLEND_LAUNCH_BP = [10 * CV.MPH_TO_MS, 25 * CV.MPH_TO_MS]
+BLEND_LAUNCH_V = [1.2, 0.]  # m/s^2
 
 
 class SetSpeedBlend(SetSpeedPull):
@@ -247,7 +253,11 @@ class SetSpeedBlend(SetSpeedPull):
       self._update_weight(output_a_target_e2e, v_ego, model, drop_bp=BLEND_FOLLOW_DROP_BP, brake_bp=BLEND_FOLLOW_BRAKE_BP)
     else:
       self._update_weight(output_a_target_e2e, v_ego, model)
-    target = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up)) if v_ego < v_cruise else a_cruise
+    if v_ego < v_cruise:
+      launch = min(output_a_target_e2e, float(np.interp(v_ego, BLEND_LAUNCH_BP, BLEND_LAUNCH_V)))
+      target = min(a_cruise, max(stock_cruise_accel(v_ego, v_cruise, grade, catch_up), launch))
+    else:
+      target = a_cruise
     acc = min(a_mpc, target)
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 
