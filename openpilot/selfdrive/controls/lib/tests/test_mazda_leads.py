@@ -6,7 +6,7 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, LeadSmoothing, LeadSpeedFilter, OutputSmoother
+  ClosingGlide, CutInSoftening, GapDeadband, LeadSmoothing, LeadSpeedFilter, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0.)
@@ -195,4 +195,32 @@ class TestLeadSpeedFilter:
       f.update(lead(60., 25.), 25.)
     assert f.update(lead(30., 18.), 25.).vLead == 18.  # cut in 30 m nearer
     assert f.update(NO_LEAD, 25.) is NO_LEAD
+
+
+class TestGapDeadband:
+  def hold(self, db, a_mpc, gap_s, dv=0., v=24., tf=1.4, seconds=2.):
+    d = (tf * v + 4.) + gap_s * v  # gap_s off the bar's gap
+    return [db.update(a_mpc, True, v, lead(d, v + dv), tf) for _ in range(round(seconds / DT_MDL))]
+
+  def test_holds_at_the_bar(self):
+    db = GapDeadband()
+    out = self.hold(db, 0.25, -0.2)  # the MPC answering noise where it settles
+    assert abs(out[-1]) < 0.05
+
+  def test_leaves_for_firm_braking(self):
+    db = GapDeadband()
+    self.hold(db, 0.1, -0.2)
+    assert db.update(-0.6, True, 24., lead(1.2 * 24. + 4., 24.), 1.4) == -0.6  # at once, nothing held
+
+  def test_leaves_when_the_gap_or_speed_is_off(self):
+    db = GapDeadband()
+    self.hold(db, 0.1, -0.2)
+    assert self.hold(db, -0.3, -0.6, seconds=0.5)[-1] == -0.3  # too near
+    db = GapDeadband()
+    self.hold(db, 0.1, -0.2)
+    assert self.hold(db, -0.3, -0.2, dv=-2., seconds=0.5)[-1] == -0.3  # the lead 2 m/s slower
+
+  def test_far_lead_isnt_followed_yet(self):
+    db = GapDeadband()
+    assert self.hold(db, 0.3, 1.5)[-1] == 0.3
 

@@ -8,7 +8,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, \
-  ClosingGlide, CurveLimit, CutInSoftening, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
+  ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
   SetSpeedLowered, SetSpeedPull, coast_accel, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -53,6 +53,7 @@ class LongitudinalPlanner:
     self.cut_in = CutInSoftening() if mazda_long else None
     self.lead_smoothing = LeadSmoothing() if mazda_long else None
     self.lead_speed = LeadSpeedFilter() if mazda_long else None  # the MPC sees the camera's lead speed filtered
+    self.gap_deadband = GapDeadband() if mazda_long else None  # and holds at the bar's gap instead of answering its noise
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
     self.set_lowered = SetSpeedLowered()  # and coasts when the driver lowers the set speed
@@ -102,8 +103,9 @@ class LongitudinalPlanner:
         self.set_speed_blend.reset()
       if self.cut_in is not None:
         self.cut_in.reset()
-        self.lead_smoothing.reset()
-        self.lead_speed.reset()
+        for part in (self.lead_smoothing, self.lead_speed, self.gap_deadband):
+          if part is not None:
+            part.reset()
       if self.closing_glide is not None:
         self.closing_glide.reset()
         self.curve_limit.reset()
@@ -150,8 +152,11 @@ class LongitudinalPlanner:
     if self.cut_in is not None:
       mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
       output_a_target_mpc = self.cut_in.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne)
-      output_a_target_mpc = self.lead_smoothing.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne,
-                                                       t_follow if t_follow is not None else follow_time(4))
+      t_follow_now = t_follow if t_follow is not None else follow_time(4)
+      if self.lead_smoothing is not None:
+        output_a_target_mpc = self.lead_smoothing.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne, t_follow_now)
+      if self.gap_deadband is not None:
+        output_a_target_mpc = self.gap_deadband.update(output_a_target_mpc, mpc_lead, v_ego, radar.leadOne, t_follow_now)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
