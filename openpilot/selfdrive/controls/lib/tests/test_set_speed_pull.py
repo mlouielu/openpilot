@@ -123,6 +123,12 @@ class TestSetSpeedPull:
     assert abs(blend.update(1.7, 2.0, 2 * MPH, vc, 0.3, model(2 * MPH, 1.5)) - 0.3) < 1e-9  # a lead's MPC still caps it
     assert abs(blend.update(1.7, 2.0, 35 * MPH, vc, 2.9, model(35 * MPH, 1.5)) - stock_cruise_accel(35 * MPH, vc)) < 1e-9  # then stock's
 
+  def test_hill_caps_only_cruising(self):
+    vc = 45 * MPH
+    assert stock_cruise_accel(16 * MPH, vc, -0.046) > stock_cruise_accel(16 * MPH, vc) - 0.05  # picking up speed: about the flat's
+    assert abs(stock_cruise_accel(40 * MPH, vc, -0.046) - 0.40) < 1e-6  # cruising: stock's p75 down a descent
+    assert stock_cruise_accel(16 * MPH, vc, 0.06) == stock_cruise_accel(16 * MPH, vc)
+
   def test_blend_following_ignores_the_models_hang_back(self):
     v, vc = 50 * MPH, 55 * MPH
     blend = SetSpeedBlend()

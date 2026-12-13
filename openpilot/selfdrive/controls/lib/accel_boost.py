@@ -104,6 +104,8 @@ def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0., catch_u
   uphill = np.interp(gap, UPHILL_GAP_BP, [np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_NEAR_V),
                                           np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_FAR_V)])
   downhill = np.interp(grade, DOWNHILL_GRADE_BP, DOWNHILL_CAP_V)
+  w = float(np.interp(v_ego, HILL_CAP_SPEED_BP, [0., 1.]))
+  uphill, downhill = (HILL_CAP_NONE + w * (cap - HILL_CAP_NONE) for cap in (uphill, downhill))
   return min(float(np.interp(pull_gap, PULL_GAP_BP, PULL_GAP_V)) + catch_up, float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
              float(uphill), float(downhill))
 
@@ -147,6 +149,10 @@ UPHILL_CAP_FAR_V = [3.0, 0.60, 0.50, 0.45]  # 10+ mph under it
 UPHILL_GAP_BP = [4 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS]
 # downhill gravity speeds the car up anyway: no more than stock's p75 on a -2 to -4% descent (+0.39-0.52)
 DOWNHILL_GRADE_BP, DOWNHILL_CAP_V = [-0.03, -0.015], [0.40, 3.0]
+# both are cruising's: picking up speed again at a crawl they held it back, +0.40-0.69 from 16 to 23 mph down 4.6%
+# while the model asked +0.70-1.36 (route 34), so they fade in with the speed
+HILL_CAP_SPEED_BP = [20 * CV.MPH_TO_MS, 35 * CV.MPH_TO_MS]
+HILL_CAP_NONE = 3.0  # m/s^2
 # and gravity carries the car on past the set speed: down a descent the pull lets go this much under it
 DOWNHILL_EARLY_GRADE_BP, DOWNHILL_EARLY_GAP = [-0.03, -0.015], [1.0 * CV.MPH_TO_MS, 0.]
 
