@@ -6,7 +6,7 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, \
-  ClosingGlide, CutInSoftening, GapDeadband, NewLead, lead_braking, LeadSmoothing, LeadSpeedFilter, OutputSmoother
+  ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, LeadSpeedFilter, OutputSmoother
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -215,7 +215,7 @@ class TestGapDeadband:
   def test_leaves_when_the_gap_or_speed_is_off(self):
     db = GapDeadband()
     self.hold(db, 0.1, 0.2)
-    assert self.hold(db, -0.3, -0.2, seconds=1.5)[-1] == -0.3  # nearer than the bar: let go over a second
+    assert self.hold(db, -0.3, -0.2, seconds=3.)[-1] == -0.3  # nearer than the bar (smoothed over a second): let go over a second
     db = GapDeadband()
     self.hold(db, 0.1, 0.2)
     out = self.hold(db, -0.3, 0.2, dv=-2., seconds=7.)  # the lead 2 m/s slower, for real: seen in a few seconds
@@ -261,4 +261,27 @@ class TestNewLead:
     nl.update(60.)
     assert not nl.update(55.)  # 5 m at 60 m: the camera's noise
     assert nl.update(30.)  # half as near: another car
+
+
+class TestStoppedLeadMemory:
+  def test_no_gas_when_a_stopped_lead_flickers_out(self):
+    mem = StoppedLeadMemory()
+    assert mem.update(lead(6., 0.), 0.5) is None
+    assert mem.update(NO_LEAD, 0.5) == 0.  # gone for a frame: no gas
+    for _ in range(round(1.2 / DT_MDL)):
+      cap = mem.update(NO_LEAD, 0.5)
+    assert cap is None  # gone for good: the road is open
+    assert mem.update(lead(40., 20.), 20.) is None
+    assert mem.update(NO_LEAD, 20.) is None  # a moving lead far ahead: nothing to remember
+
+
+class TestLeadAccelFilter:
+  def test_one_noisy_frame_isnt_braking(self):
+    f = _LSF()
+    for _ in range(round(3. / DT_MDL)):
+      f.update(lead(50., 25.), 25.)
+    view = f.update(lead(50., 25., -1.3), 25.)  # one frame
+    assert not lead_braking(view, 25.)
+    view = f.update(lead(50., 25., -3.), 25.)  # hard braking: at once
+    assert lead_braking(view, 25.)
 

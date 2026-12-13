@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  SetSpeedLowered, SetSpeedPull, coast_accel, lead_braking, longitudinal_source
+  SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, coast_accel, lead_braking, longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -54,6 +54,7 @@ class LongitudinalPlanner:
     self.lead_smoothing = LeadSmoothing() if mazda_long else None
     self.lead_speed = LeadSpeedFilter() if mazda_long else None  # the MPC sees the camera's lead speed filtered
     self.gap_deadband = GapDeadband() if mazda_long else None  # and holds at the bar's gap instead of answering its noise
+    self.stopped_lead = StoppedLeadMemory() if mazda_long else None  # and doesn't pull away when a stopped lead flickers out
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
     self.set_lowered = SetSpeedLowered()  # and coasts when the driver lowers the set speed
@@ -103,7 +104,7 @@ class LongitudinalPlanner:
         self.set_speed_blend.reset()
       if self.cut_in is not None:
         self.cut_in.reset()
-        for part in (self.lead_smoothing, self.lead_speed, self.gap_deadband):
+        for part in (self.lead_smoothing, self.lead_speed, self.gap_deadband, self.stopped_lead):
           if part is not None:
             part.reset()
       if self.closing_glide is not None:
@@ -153,10 +154,10 @@ class LongitudinalPlanner:
                                               action_t=action_t)
     if self.cut_in is not None:
       mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
-      output_a_target_mpc = self.cut_in.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne)
+      output_a_target_mpc = self.cut_in.update(output_a_target_mpc, mpc_lead, v_ego, radar.leadOne)
       t_follow_now = t_follow if t_follow is not None else follow_time(4)
       if self.lead_smoothing is not None:
-        output_a_target_mpc = self.lead_smoothing.update(output_a_target_mpc, mpc_lead, v_ego, sm['radarState'].leadOne, t_follow_now)
+        output_a_target_mpc = self.lead_smoothing.update(output_a_target_mpc, mpc_lead, v_ego, radar.leadOne, t_follow_now)
       if self.gap_deadband is not None:
         output_a_target_mpc = self.gap_deadband.update(output_a_target_mpc, mpc_lead, v_ego, radar.leadOne, t_follow_now)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
@@ -212,6 +213,11 @@ class LongitudinalPlanner:
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.lead0, False))
         caps.append("closing")
+    if self.stopped_lead is not None:
+      cap = self.stopped_lead.update(sm['radarState'].leadOne, v_ego)
+      if cap is not None:
+        candidates.append((cap, LongitudinalPlanSource.lead0, False))
+        caps.append("lead")
     if self.curve_limit is not None:
       cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev)
       if cap is not None:
@@ -228,7 +234,7 @@ class LongitudinalPlanner:
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
     if self.smoother is not None:
       self.output_a_target = self.smoother.update(float(self.output_a_target), v_ego,
-                                                  emergency=self.fcw or lead_braking(sm['radarState'].leadOne, v_ego))
+                                                  emergency=self.fcw or lead_braking(radar.leadOne, v_ego))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

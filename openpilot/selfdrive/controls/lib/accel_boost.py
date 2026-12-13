@@ -337,14 +337,23 @@ LEAD_SPEED_TAU = 1.0  # s
 LEAD_SPEED_FAST_TAU = 0.2  # s
 LEAD_SPEED_DROP = 2.0  # m/s
 LEAD_SPEED_DROP_TIME = 0.3  # s
+# the model's lead accel (aLeadK) is noisy too, one frame under LEAD_BRAKING passing for a braking lead: smoothed over
+# LEAD_ACCEL_TAU, and from LEAD_ACCEL_HARD at once
+LEAD_ACCEL_TAU = 0.2  # s
+LEAD_ACCEL_HARD = -2.5  # m/s^2
+# how noisy the camera's lead speed is now: the rms of its frame-to-frame jumps over LEAD_NOISE_TAU. Noise jumps a lot
+# from frame to frame, a lead really slowing barely (-1 m/s^2: 0.05 m/s a frame)
+LEAD_NOISE_TAU = 5.  # s
 
 
 class LeadView:
-  """a lead with its speed replaced, for the MPC"""
-  def __init__(self, lead, v_lead, v_ego):
+  """a lead with its speed and accel filtered, for the MPC and the layers"""
+  def __init__(self, lead, v_lead, v_ego, a_lead, v_noise=None):
     self._lead = lead
     self.vLead = v_lead
     self.vRel = v_lead - v_ego
+    self.aLeadK = a_lead
+    self.vNoise = v_noise  # m/s rms of the raw speed's frame-to-frame jumps
 
   def __getattr__(self, name):
     return getattr(self._lead, name)
@@ -361,26 +370,41 @@ class LeadSpeedFilter:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.v = None
+    self.a = 0.
     self.drop_time = 0.
+    self.raw_prev = None
+    self.jump_var = None
     self.new_lead = NewLead(dt)
 
   def reset(self):
     self.v = None
+    self.a = 0.
     self.drop_time = 0.
+    self.raw_prev = None
+    self.jump_var = None
     self.new_lead.reset()
 
   def update(self, lead, v_ego):
     """the lead for the MPC, its speed filtered"""
     d = lead.dRel if lead.present else None
     if self.new_lead.update(d) or self.v is None:
-      self.v, self.drop_time = lead.vLead, 0.
+      self.v, self.a, self.drop_time, self.raw_prev = lead.vLead, lead.aLeadK, 0., None
     if d is None:
+      self.raw_prev = None
       return lead
+    if self.raw_prev is not None:
+      jump2 = (lead.vLead - self.raw_prev) ** 2
+      self.jump_var = jump2 if self.jump_var is None else self.jump_var + (jump2 - self.jump_var) * self.dt / (LEAD_NOISE_TAU + self.dt)
+    self.raw_prev = lead.vLead
+    noise = float(np.sqrt(self.jump_var)) if self.jump_var is not None else None
+    a_raw = lead.aLeadK
+    self.a = a_raw if a_raw <= LEAD_ACCEL_HARD else self.a + (a_raw - self.a) * self.dt / (LEAD_ACCEL_TAU + self.dt)
+    view = LeadView(lead, self.v, v_ego, self.a, noise)
     self.drop_time = self.drop_time + self.dt if lead.vLead < self.v - LEAD_SPEED_DROP else 0.
-    fast = self.drop_time >= LEAD_SPEED_DROP_TIME or lead_braking(lead, v_ego)
+    fast = self.drop_time >= LEAD_SPEED_DROP_TIME or lead_braking(view, v_ego)
     tau = LEAD_SPEED_FAST_TAU if fast else LEAD_SPEED_TAU
     self.v += (lead.vLead - self.v) * self.dt / (tau + self.dt)
-    return LeadView(lead, self.v, v_ego)
+    return LeadView(lead, self.v, v_ego, self.a, noise)
 
 
 # Gap dead band, the Mazda's. At the bar's gap, the speeds matched, the MPC still answers every bit of the camera's
@@ -399,6 +423,11 @@ DEADBAND_DV_IN, DEADBAND_DV_OUT = 0.8, 1.5  # m/s between the lead's speed and o
 DEADBAND_FIRM = -0.5  # m/s^2: the MPC asking for this or harder leaves the band
 DEADBAND_NEAR = 1.0  # s over the bar's gap: a lead farther than this isn't followed yet
 DEADBAND_IN_TIME, DEADBAND_OUT_TIME = 1.0, 1.0  # s to fade in and out (firm braking: at once)
+# the camera's noise varies: the gap for the band is smoothed over DEADBAND_GAP_TAU, and the speed thresholds widen with
+# the lead speed's noise the lead speed filter measures (vNoise, frame-to-frame jumps), up to 2x
+DEADBAND_GAP_TAU = 1.0  # s
+DEADBAND_NOISE_REF = 0.45  # m/s rms jumps the thresholds are set for (follow_sim's noise fitted to the drives)
+DEADBAND_NOISE_SCALE_MAX = 2.0
 
 
 class GapDeadband:
@@ -407,11 +436,13 @@ class GapDeadband:
     self.w = 0.  # 1: holding
     self.inside = False
     self.dv = 0.  # m/s, the lead's speed less ours, slowly filtered
+    self.err = None  # s, the gap beyond the bar's time, smoothed
 
   def reset(self):
     self.w = 0.
     self.inside = False
     self.dv = 0.
+    self.err = None
 
   def update(self, a_mpc, mpc_lead, v_ego, lead, t_follow):
     """The MPC's request, held in the band around the bar's gap: matching the lead's speed gently"""
@@ -419,14 +450,17 @@ class GapDeadband:
       self.inside = False
     else:
       err = lead.dRel / v_ego - t_follow  # s behind the lead beyond the bar's time
+      self.err = err if self.err is None else self.err + (err - self.err) * self.dt / (DEADBAND_GAP_TAU + self.dt)
       dv = lead.vLead - v_ego
       self.dv += (dv - self.dv) * self.dt / (DEADBAND_HOLD_TAU + self.dt)
+      noise = getattr(lead, 'vNoise', None)
+      scale = float(np.clip(noise / DEADBAND_NOISE_REF, 1., DEADBAND_NOISE_SCALE_MAX)) if noise is not None else 1.
       if lead.dRel > (t_follow + DEADBAND_NEAR) * v_ego or a_mpc <= DEADBAND_FIRM or lead_braking(lead, v_ego):
         self.inside = False
       elif self.inside:
-        self.inside = DEADBAND_GAP_OUT[0] < err < DEADBAND_GAP_OUT[1] and abs(self.dv) < DEADBAND_DV_OUT
+        self.inside = DEADBAND_GAP_OUT[0] < self.err < DEADBAND_GAP_OUT[1] and abs(self.dv) < DEADBAND_DV_OUT * scale
       else:
-        self.inside = DEADBAND_GAP_IN[0] < err < DEADBAND_GAP_IN[1] and abs(self.dv) < DEADBAND_DV_IN
+        self.inside = DEADBAND_GAP_IN[0] < self.err < DEADBAND_GAP_IN[1] and abs(self.dv) < DEADBAND_DV_IN * scale
     if self.inside:
       self.w = min(self.w + self.dt / DEADBAND_IN_TIME, 1.)
     elif a_mpc <= DEADBAND_FIRM or (lead.present and lead_braking(lead, v_ego)):
@@ -435,6 +469,31 @@ class GapDeadband:
       self.w = max(self.w - self.dt / DEADBAND_OUT_TIME, 0.)
     hold = float(np.clip(DEADBAND_HOLD_GAIN * self.dv, -DEADBAND_HOLD_MAX, DEADBAND_HOLD_MAX))
     return (1. - self.w) * a_mpc + self.w * hold
+
+
+# Stopped lead memory, the Mazda's. A lead stopped close ahead that drops out of the camera for a frame looks like an
+# open road, and the planner would pull away toward it (follow_sim: +0.9 m/s^2 4 m behind a stopped car). For
+# STOPPED_LEAD_HOLD after such a lead was last seen there's no gas; it's over as soon as the lead is seen again
+STOPPED_LEAD_V, STOPPED_LEAD_D, STOPPED_LEAD_EGO = 1.0, 15., 5.  # m/s lead, m ahead, m/s ours
+STOPPED_LEAD_HOLD = 1.0  # s
+
+
+class StoppedLeadMemory:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.left = 0.
+
+  def reset(self):
+    self.left = 0.
+
+  def update(self, lead, v_ego):
+    """The cap on the request (no gas), None for none"""
+    if lead.present:
+      stopped_close = lead.vLead < STOPPED_LEAD_V and lead.dRel < STOPPED_LEAD_D and v_ego < STOPPED_LEAD_EGO
+      self.left = STOPPED_LEAD_HOLD if stopped_close else 0.
+      return None
+    self.left = max(self.left - self.dt, 0.)
+    return 0. if self.left > 0. else None
 
 
 # Lead smoothing, the Mazda's. The camera's estimate of a lead's speed jumps +-1.5 m/s from second to second, and the
