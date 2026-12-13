@@ -132,10 +132,16 @@ class TestSetSpeedPull:
     assert abs(stock_cruise_accel(57 * MPH, vc, 0.06) - 0.30) < 1e-6  # near the set speed: stock's median
     assert abs(stock_cruise_accel(v, vc, 0.06) - 0.45) < 1e-6  # 15 mph under: more
     assert 0.30 < stock_cruise_accel(53 * MPH, vc, 0.06) < 0.45
-    assert stock_cruise_accel(v, vc, -0.05) == flat  # downhill: as on the flat
+    assert stock_cruise_accel(v, vc, -0.01) == flat  # a gentle descent: as on the flat (steeper: test_downhill_asks_less)
     pull = pulling(v, vc)
     assert abs(pull.update(0.1, 2.0, v, vc, None, model(v), grade=0.056) - stock_cruise_accel(v, vc, 0.056)) < 1e-6
     assert pull.update(0.7, 2.0, v, vc, None, model(v), grade=0.056) == 0.7  # the model's own isn't capped
+
+  def test_downhill_asks_less(self):
+    v, vc = 40 * MPH, 60 * MPH
+    assert stock_cruise_accel(v, vc, -0.01) == stock_cruise_accel(v, vc)  # a gentle slope: as on the flat
+    assert abs(stock_cruise_accel(v, vc, -0.04) - 0.40) < 1e-9  # far under on a descent: stock's p75
+    assert stock_cruise_accel(v, vc, -0.04, catch_up=0.3) <= 0.40 + 1e-9
 
   def test_grade_estimate(self):
     est = GradeEstimate()

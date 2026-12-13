@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, AccelBoost, CatchUp, ClosingGlide, CurveLimit, \
+from openpilot.selfdrive.controls.lib.accel_boost import CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, AccelBoost, CatchUp, ClosingGlide, CurveLimit, \
   CutInSoftening, GradeEstimate, LeadSmoothing, OutputSmoother, SetSpeedBlend, SetSpeedLowered, SetSpeedPull, coast_accel, \
   longitudinal_source
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
@@ -161,7 +161,8 @@ class LongitudinalPlanner:
       lead = sm['radarState'].leadOne
       lead_near = lead.present and lead.dRel < CATCHUP_LEAD_GAP * v_ego
       weight = (self.set_speed_blend if self.blended else self.set_speed_pull).w  # last cycle's: no slowdown
-      catch_up = self.catch_up.update(v_ego, v_cruise, weight >= 0.5 and not lead_near and not sm['controlsState'].forceDecel)
+      catch_up = self.catch_up.update(v_ego, v_cruise, weight >= 0.5 and not lead_near and grade > CATCHUP_MIN_GRADE and
+                                      not sm['controlsState'].forceDecel)
       if not sm['controlsState'].forceDecel:
         if self.set_lowered.update(v_cruise, v_ego):
           # the driver just lowered the set speed: off the gas, coasting down to it

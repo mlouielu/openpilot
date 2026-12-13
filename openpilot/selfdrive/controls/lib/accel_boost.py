@@ -91,8 +91,9 @@ def stock_cruise_accel(v_ego: float, v_cruise: float, grade: float = 0., catch_u
   gap = v_cruise - v_ego
   uphill = np.interp(gap, UPHILL_GAP_BP, [np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_NEAR_V),
                                           np.interp(grade, UPHILL_GRADE_BP, UPHILL_CAP_FAR_V)])
+  downhill = np.interp(grade, DOWNHILL_GRADE_BP, DOWNHILL_CAP_V)
   return min(float(np.interp(gap, PULL_GAP_BP, PULL_GAP_V)) + catch_up, float(np.interp(v_ego, PULL_SPEED_BP, PULL_SPEED_V)),
-             float(uphill))
+             float(uphill), float(downhill))
 
 
 # Catch-up, the Mazda's. Near the set speed the request grows with how far under it the car is, so up a hill, where
@@ -103,6 +104,7 @@ CATCHUP_MAX = 0.3  # m/s^2
 CATCHUP_MIN_GAP = 0.2 * CV.MPH_TO_MS
 CATCHUP_BLEED = 0.3  # m/s^3, letting go
 CATCHUP_LEAD_GAP = 3.  # s, a lead nearer than this is the MPC's
+CATCHUP_MIN_GRADE = 0.01  # only uphill: on the flat and downhill the pull, and gravity, close the gap
 
 
 class CatchUp:
@@ -131,6 +133,8 @@ UPHILL_GRADE_BP = [0.015, 0.03, 0.045, 0.06]
 UPHILL_CAP_NEAR_V = [3.0, 0.45, 0.35, 0.30]  # m/s^2, within 4 mph of the set speed
 UPHILL_CAP_FAR_V = [3.0, 0.60, 0.50, 0.45]  # 10+ mph under it
 UPHILL_GAP_BP = [4 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS]
+# downhill gravity speeds the car up anyway: no more than stock's p75 on a -2 to -4% descent (+0.39-0.52)
+DOWNHILL_GRADE_BP, DOWNHILL_CAP_V = [-0.03, -0.015], [0.40, 3.0]
 
 # The grade, from the calibrated pitch in carControl.orientationNED. It reads ~2.7% steeper than the road's, measured
 # against the car's accelerometer over 8 routes (the camera's calibration isn't level with gravity); the offset is
