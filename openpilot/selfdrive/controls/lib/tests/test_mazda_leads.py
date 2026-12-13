@@ -311,6 +311,15 @@ class TestStoppedLeadMemory:
     assert mem.update(lead(40., 20.), 20.) is None
     assert mem.update(NO_LEAD, 20.) is None  # a moving lead far ahead: nothing to remember
 
+  def test_no_gas_when_a_braking_lead_drops_out(self):
+    mem = StoppedLeadMemory()
+    assert mem.update(lead(30., 20., -2.), 20.) is None
+    caps = [mem.update(NO_LEAD, 20.) for _ in range(round(2. / DT_MDL))]
+    assert caps[round(1.4 / DT_MDL)] == 0.  # lost for 1.4 s: still no gas
+    assert caps[-1] is None  # gone for good
+    mem.update(lead(30., 20., -2.), 20.)
+    assert mem.update(lead(30., 20.), 20.) is None and mem.update(NO_LEAD, 20.) is None  # seen steady again: forgotten
+
 
 class TestLeadAccelFilter:
   def test_one_noisy_frame_isnt_braking(self):

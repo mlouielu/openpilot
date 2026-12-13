@@ -525,9 +525,12 @@ class GapDeadband:
 
 # Stopped lead memory, the Mazda's. A lead stopped close ahead that drops out of the camera for a frame looks like an
 # open road, and the planner would pull away toward it (follow_sim: +0.9 m/s^2 4 m behind a stopped car). For
-# STOPPED_LEAD_HOLD after such a lead was last seen there's no gas; it's over as soon as the lead is seen again
+# STOPPED_LEAD_HOLD after such a lead was last seen there's no gas; it's over as soon as the lead is seen again.
+# So for BRAKING_LEAD_HOLD after a lead last seen braking (lead_braking): exploit_sim, a braking lead lost for 0.5-2 s,
+# the pull and the MPC without it asked +0.3 to +0.5 for ~1.5 s, hitting at 8 m/s where upstream didn't
 STOPPED_LEAD_V, STOPPED_LEAD_D, STOPPED_LEAD_EGO = 1.0, 15., 5.  # m/s lead, m ahead, m/s ours
 STOPPED_LEAD_HOLD = 1.0  # s
+BRAKING_LEAD_HOLD = 1.5  # s
 
 
 class StoppedLeadMemory:
@@ -543,6 +546,8 @@ class StoppedLeadMemory:
     if lead.present:
       stopped_close = lead.vLead < STOPPED_LEAD_V and lead.dRel < STOPPED_LEAD_D and v_ego < STOPPED_LEAD_EGO
       self.left = STOPPED_LEAD_HOLD if stopped_close else 0.
+      if lead_braking(lead, v_ego):
+        self.left = max(self.left, BRAKING_LEAD_HOLD)
       return None
     self.left = max(self.left - self.dt, 0.)
     return 0. if self.left > 0. else None
