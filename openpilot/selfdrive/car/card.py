@@ -263,6 +263,7 @@ class Car:
       sa_send.stockAcc.owner = self.mazda_long.owner(self.radar_owned)
       sa_send.stockAcc.followBars = self.mazda_long.bars
       sa_send.stockAcc.slowHint = self.mazda_long.slow_hint
+      sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

@@ -12,8 +12,8 @@ from openpilot.system.ui.widgets import Widget
 # debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
 # what set the acceleration, after the way it's planned: "pull" (the set-speed pull) or "blend" (blended). Tapping it
 # switches the two (MazdaLongBlended). Under it the plan brake's mode, tapped through off, early, gentle, late and
-# standard
-# (MazdaPlanBrake)
+# standard (MazdaPlanBrake), and under that, while a hint is armed, the glide's seconds left or the stop: the source
+# says only who is binding, which isn't the hint whenever a lead or the pull asks for more
 SOURCE_COLORS = {
   'model': (255, 255, 255),
   'pull': (51, 204, 102),  # the set speed lifted the model's request
@@ -88,6 +88,19 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   _plan_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
   rl.draw_rectangle_rounded(_plan_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
+  rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
+
+  # the hint's state while one is armed, whichever source is binding: the glide's seconds left, or the stop
+  hint = str(stock_acc.slowHint)
+  if hint == 'none':
+    return
+  text = f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop'
+  size = measure_text_cached(font, text, PLAN_FONT_SIZE)
+  x = rect.x + rect.width - SOURCE_RIGHT - size.x
+  y = _plan_rect.y + _plan_rect.height + PLAN_GAP + SOURCE_PAD / 2
+  hint_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
+  rl.draw_rectangle_rounded(hint_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+  r, g, b = SOURCE_COLORS['hint']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
 
