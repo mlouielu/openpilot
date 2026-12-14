@@ -7,8 +7,8 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, \
   PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
-  SET_LOWERED_TIME, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, longitudinal_source, \
-  path_lat_accel, plan_implied_accel
+  SET_LOWERED_TIME, SLOW_HINT_PULL_HOLDOFF, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, \
+  longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -152,6 +152,17 @@ class TestPlanBrake:
     assert final_stop_accel(2., -0.3, plan(2., 0., over=2.)) is None  # faster: the model's and the plan brake's
     assert final_stop_accel(0.3, 0.5, plan(0.3, 3.)) is None  # pulling away
     assert final_stop_accel(0., -0.1, plan(0., 0.)) is None  # at rest: the hold's
+
+  def test_no_pull_during_a_glide_and_for_a_while_after(self):
+    hint = SlowHint()
+    assert not hint.pull_held_off("none")
+    assert hint.pull_held_off("glide")
+    assert all(hint.pull_held_off("none") for _ in range(round((SLOW_HINT_PULL_HOLDOFF - 0.5) / DT_MDL)))
+    for _ in range(round(1. / DT_MDL)):
+      hint.pull_held_off("none")
+    assert not hint.pull_held_off("none")
+    hint.pull_held_off("stop")  # a stop isn't a glide
+    assert not hint.pull_held_off("none")
 
   def test_slow_hint_glides_or_stops(self):
     sh = SlowHint()

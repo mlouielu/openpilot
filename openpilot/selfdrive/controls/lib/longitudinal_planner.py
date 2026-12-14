@@ -208,6 +208,8 @@ class LongitudinalPlanner:
         lead = sm['radarState'].leadOne
         output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
                                                          lead.dRel if lead.present else None, sm['modelV2'], grade, catch_up)
+      if self.slow_hint is not None and self.slow_hint.pull_held_off(str(sm['stockAcc'].slowHint)):
+        output_a_target_e2e = output_a_target_unpulled  # the driver asked for slower than the model: no pull for a while
     lead_stop = None
     if self.lead_stop is not None:  # a stopped lead driven up to with the plan brake's profile
       lead_stop = self.lead_stop.update(v_ego, radar.leadOne, sm['modelV2'], self.mazda_plan_brake.mode(), a_prev)
