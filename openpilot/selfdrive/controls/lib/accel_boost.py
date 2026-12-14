@@ -909,35 +909,43 @@ class PlanBrake:
 # the model brakes gently from ~90 m: braking from far, crawling the last 15 m (drives 9, 13, 29). Stock MRCC holds its
 # speed, then brakes evenly to 4 m behind a stopped car, -1.1 (drive 29's stops, reconstructed: 20/15/11 mph at
 # 40/25/15 m from 25 mph), and the driver does about the same (17 stops: 12.6 mph at 15 m, -1.3 on average). With the
-# plan brake on, a lead the car has been closing on for LEAD_STOP_CONFIRM that it would reach within LEAD_APPROACH_T is
-# driven up to as stock does: held (no braking for it by the MPC, the model or the plan brake) until the even braking
+# plan brake on, a car stopped or crawling (under LEAD_STOP_MOVING) that the car has been closing on for
+# LEAD_STOP_CONFIRM and would reach within LEAD_APPROACH_T, with no braking needed yet, is driven up to as stock does:
+# held (no braking for it by the MPC, the model or the plan brake) until the even braking
 # need reaches LEAD_APPROACH_BRAKE, then braked at the need to the match point, LEAD_STOP_GAP plus the bar's time at the
-# lead's speed behind it. The need is the constant-deceleration approach's (Rajamani, Vehicle Dynamics and Control,
-# 2012, ch. 6: a = a_lead - c^2 / 2 room, the lead's own braking plus the closing speed shed over the room), so a lead
-# braking ahead brings the braking on at once, the driver's cue (Lee 1976, looming), where the MPC ramped it up over
-# 3 s as the closing grew (drive 30). The lead's acceleration is filtered over LEAD_DECEL_TAU and counts past
-# LEAD_DECEL_DEADBAND only: rectified noise would be a need. It hands back to the MPC while the need is over
-# LEAD_STOP_HANDBACK, at once, re-armed under LEAD_APPROACH_REARM; a lead driving off releases it eased out like the
-# plan brake. The model's braking stays
-# when its plan stops well short of the match point (something before the car). Heuristics: LEAD_APPROACH_T, about the
-# MPC's horizon, and the filter and deadband. queue_sim (the real MPC, the model standing in): see the commit
+# lead's speed behind it. The need is the constant-deceleration approach's, the closing speed shed over the room,
+# c^2 / 2 room (Rajamani, Vehicle Dynamics and Control, 2012, ch. 6), taken LEAD_APPROACH_LAG ahead at the braking under
+# way, the ramp in and the actuator's lag: at the need exactly the braking can only fall behind, and a shortfall
+# compounds to the end (queue_sim: -1.8 at 5 m from 25 mph). Above the start the demand is corrected in proportion to
+# the excess, LEAD_APPROACH_GAIN, a P controller on the deceleration demand. A lead braking ahead (its acceleration
+# filtered over LEAD_DECEL_TAU, under -LEAD_DECEL_THRESHOLD) is the MPC's, at once: the hold mustn't stand between the
+# MPC and a car braking in front, and matching its braking, a = a_lead - c^2 / 2 room, held the gap (queue_sim's exit
+# ramp stopped 15 m short), while braking to where it would stop crashed when it didn't (the jam); a car slowing ahead
+# is the MPC's for the same reason (queue_sim, drive 30's group: held up to, it was braked -2.1 where the MPC's early
+# ramp gave -1.2). It hands back to
+# the MPC while the need is over LEAD_STOP_HANDBACK, at once, re-armed under LEAD_APPROACH_REARM; a lead driving off
+# releases it eased out like the plan brake. The model's braking stays when its plan stops well short of the match
+# point (something before the car). Heuristics: LEAD_APPROACH_T, about the MPC's horizon, the lag, the gain, and the
+# filter and threshold. queue_sim (the real MPC, the model standing in): see the commit
 LEAD_STOP_V = 1.0  # m/s: the model's plan slowing under this ...
 LEAD_STOP_SHORT = 6.  # m ... nearer than the match point by this: its braking stays, there's something before the car
 LEAD_STOP_CONFIRM = 0.5  # s closing on it before it counts; dropping out of view for under LEAD_GONE, it holds
+LEAD_STOP_MOVING = 2.0  # m/s: a car ahead faster than this is the MPC's
 LEAD_STOP_GAP = 4.5  # m behind it, plus the bar's time at its speed
 LEAD_STOP_HANDBACK = 2.2  # m/s^2
 LEAD_STOP_HANDBACK_SPEED = 3.  # m/s, under it the last metres' noise would hand back: it brakes on, up to that
-LEAD_STOP_MAX_SPEED = 45 * CV.MPH_TO_MS  # to start
+LEAD_STOP_MAX_SPEED = 40 * CV.MPH_TO_MS  # to start: faster, a stopped car at the radar's 150 m already needs over 1.1, the MPC's
 LEAD_STOP_MIN_SPEED = 1.  # m/s, under it the final stop's
-LEAD_STOP_LOOKAHEAD = 0.3  # s of our speed taken off the room, for the ramp into braking (leadstop_sim: 0.5+ braked earlier
-                           # than the driver at 25 mph, under it the late profile braked -2.1 at the end from 15 mph)
 LEAD_STOP_RATE_DOWN = 1.2  # m/s^3: the plan brake's 0.8 took most of the room at 15 mph, late braking -3.5 at the end
 LEAD_APPROACH_BRAKE = 1.1  # m/s^2 of even braking: stock's
 LEAD_APPROACH_T = 12.  # s to the match point at the closing speed: nearer, the approach is this layer's
 LEAD_APPROACH_REARM = 1.5  # m/s^2: handed back, it's this layer's again under this need
 LEAD_APPROACH_CLOSING = 0.5  # m/s: closing slower isn't an approach
+LEAD_APPROACH_GAIN = 1.  # of the need's excess over the start, braked in addition
+LEAD_APPROACH_LAG = 1.  # s of closing taken off the room: the ramp in at LEAD_STOP_RATE_DOWN and the actuator
 LEAD_DECEL_TAU = 0.5  # s
-LEAD_DECEL_DEADBAND = 0.3  # m/s^2
+LEAD_DECEL_THRESHOLD = 0.3  # m/s^2: braking ahead, past the filtered acceleration's noise (queue_sim: at 0.5 a group slowing gently
+                            # was held up to, then braked -2.3)
 
 
 class LeadApproach:
@@ -973,19 +981,24 @@ class LeadApproach:
       closing = v_ego - lead.vLead
       self.closing_time = self.closing_time + self.dt if closing > LEAD_APPROACH_CLOSING else 0.
       match = LEAD_STOP_GAP + t_follow * lead.vLead
-      room = max(d - match - LEAD_STOP_LOOKAHEAD * v_ego, 0.5)
-      need = max(-self.lead_accel.update(lead.aLeadK) - LEAD_DECEL_DEADBAND, 0.) + max(closing, 0.) ** 2 / (2 * room)
+      if self.lead_accel.update(lead.aLeadK) < -LEAD_DECEL_THRESHOLD:  # braking ahead: the MPC's, at once
+        self.cap, self.braking, self.model_short = None, False, False
+        return None
+      a_pred = self.cap if self.cap is not None and self.braking else 0.  # LEAD_APPROACH_LAG ahead at the braking under way
+      closing_p = max(closing + a_pred * LEAD_APPROACH_LAG, 0.)
+      room = max(d - match - (max(closing, 0.) + closing_p) / 2 * LEAD_APPROACH_LAG, 0.5)
+      need = closing_p ** 2 / (2 * room)
       if self.handed_back:
         self.handed_back = need >= LEAD_APPROACH_REARM
-      if mode and not self.handed_back and v_ego > LEAD_STOP_MIN_SPEED and self.closing_time >= LEAD_STOP_CONFIRM and \
-         (self.cap is not None or (v_ego < LEAD_STOP_MAX_SPEED and room < LEAD_APPROACH_T * closing)):
+      if mode and not self.handed_back and v_ego > LEAD_STOP_MIN_SPEED and lead.vLead < LEAD_STOP_MOVING and self.closing_time >= LEAD_STOP_CONFIRM and \
+         (self.cap is not None or (v_ego < LEAD_STOP_MAX_SPEED and need < LEAD_APPROACH_BRAKE and room < LEAD_APPROACH_T * closing)):
         if need > LEAD_STOP_HANDBACK and v_ego > LEAD_STOP_HANDBACK_SPEED:  # the MPC's at once: it wants more than the cap allows
           self.handed_back = True
           self.cap, self.braking, self.model_short = None, False, False
           return None
         else:
           self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else LEAD_APPROACH_BRAKE)
-          target = max(-need, -LEAD_STOP_HANDBACK) if self.braking else 0.
+          target = max(-need - LEAD_APPROACH_GAIN * max(need - LEAD_APPROACH_BRAKE, 0.), -LEAD_STOP_HANDBACK) if self.braking else 0.
           low = plan_low_point(model)  # stopping within its horizon
           self.model_short = low is not None and low[0] < LEAD_STOP_V and low[1] < d - match - LEAD_STOP_SHORT
     if target is None:  # released: the cap eases up and is gone at PLAN_BRAKE_RELEASE, as the plan brake's

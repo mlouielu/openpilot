@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
-  LeadSpeedFilter, LeadApproach, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD
+  LeadSpeedFilter, LeadApproach, OutputSmoother, LEAD_STOP_GAP, PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -337,28 +337,37 @@ class TestLeadApproach:
     return out
 
   def test_holds_far_from_a_stopped_car(self):
-    assert self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 80.) == 0.  # 0.65 even: held, no braking yet
+    assert self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 80.) == 0.  # 0.7 even over 70 m (1 s of closing off the 80): held
 
   def test_brakes_evenly_up_to_it(self):
-    assert abs(self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 43.) + 1.25) < 0.01  # 1.25 even (3 m ramping in), past 1.1
+    la = LeadApproach()
+    self.drive(la, 10., LEAD_STOP_GAP + 80.)  # held
+    assert self.drive(la, 10., LEAD_STOP_GAP + 50., seconds=1.6) < -0.9  # 1.25 even over 40 m a second on, past 1.1: braked
+    assert abs(self.drive(la, 10., LEAD_STOP_GAP + 50.) + 1.0) < 0.05  # braking, it's 1.0 even a second on: held there (the test never closes in)
+    assert self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 50.) is None  # seen first with braking already needed: the MPC's
 
   def test_only_with_the_plan_brake_on(self):
-    assert self.drive(LeadApproach(), 10., 50., mode=0) is None
-    assert self.drive(LeadApproach(), 10., 50., mode=PLAN_BRAKE_STANDARD) is not None
+    assert self.drive(LeadApproach(), 10., 90., mode=0) is None
+    assert self.drive(LeadApproach(), 10., 90., mode=PLAN_BRAKE_STANDARD) == 0.
 
-  def test_a_lead_at_our_speed_is_the_mpcs(self):
+  def test_a_moving_lead_is_the_mpcs(self):
     assert self.drive(LeadApproach(), 10., 50., v_lead=10.) is None
-    assert self.drive(LeadApproach(), 10., 50., v_lead=9.8) is None  # within LEAD_APPROACH_CLOSING
+    assert self.drive(LeadApproach(), 10., 50., v_lead=5.) is None
+    assert self.drive(LeadApproach(), 10., 50., v_lead=2.5) is None
 
-  def test_a_slower_lead_is_held_up_to_then_braked_to_its_gap(self):
+  def test_a_crawling_lead_is_held_up_to_then_braked_to_its_gap(self):
     la = LeadApproach()
-    assert self.drive(la, 10., 50., v_lead=5.) == 0.  # 5 m/s closing, the match point 15.5 m behind it: 0.4 even
-    assert abs(self.drive(la, 10., 25., v_lead=5.) + 1.92) < 0.05  # 25 / 2 / 6.5
+    assert self.drive(la, 10., 60., v_lead=1.5) == 0.
+    assert self.drive(la, 10., 50., v_lead=1.5) == 0.  # 8.5 m/s closing, the match point 7.8 m behind it, 33.7 m of room a second on: 1.07 even
+    assert self.drive(la, 10., 35., v_lead=1.5) < -1.3  # 18.7 m of room: 1.93 even brings it on
 
-  def test_a_braking_lead_brings_the_braking_on(self):
-    assert self.drive(LeadApproach(), 20., 60., v_lead=18.) == 0.  # 2 m/s closing over 9.9 m: 0.2 even, held
-    out = self.drive(LeadApproach(), 20., 60., v_lead=18., a_lead=-1.5)  # it brakes: 1.2 of that past the deadband, and the 0.2
-    assert abs(out + 1.4) < 0.05
+  def test_a_braking_lead_is_the_mpcs(self):
+    la = LeadApproach()
+    self.drive(la, 10., LEAD_STOP_GAP + 80.)
+    assert self.drive(la, 10., LEAD_STOP_GAP + 50.) < -0.9  # braking up to a car ...
+    assert self.drive(la, 10., LEAD_STOP_GAP + 50., a_lead=-1., seconds=1.) is None  # ... that brakes too: the MPC's, at once
+    assert self.drive(la, 10., LEAD_STOP_GAP + 50.) is None  # it stopped braking, but braking is needed already: still the MPC's
+    assert self.drive(la, 10., LEAD_STOP_GAP + 80.) == 0.  # with room again, held
 
   def test_the_leads_noise_isnt_a_need(self):
     la = LeadApproach()
@@ -369,29 +378,35 @@ class TestLeadApproach:
 
   def test_hands_back_and_comes_back(self):
     la = LeadApproach()
+    self.drive(la, 10., LEAD_STOP_GAP + 80.)
     self.drive(la, 10., LEAD_STOP_GAP + 40.)
-    assert self.drive(la, 13., LEAD_STOP_GAP + 37., seconds=0.1) is None  # 2.5 even: too late for it, the MPC's at once
-    assert self.drive(la, 10., LEAD_STOP_GAP + 35.) is None  # 1.56 even: still the MPC's
-    assert self.drive(la, 10., LEAD_STOP_GAP + 60.) == 0.  # 0.9 even: this layer's again
+    assert self.drive(la, 13., LEAD_STOP_GAP + 37., seconds=0.1) is None  # 3.5 even: too late for it, the MPC's at once
+    assert self.drive(la, 10., LEAD_STOP_GAP + 35.) is None  # 2.0 even a second on: still the MPC's
+    assert self.drive(la, 10., LEAD_STOP_GAP + 60.) == 0.  # 1.0 even: this layer's again
     la = LeadApproach()
-    self.drive(la, 2.5, LEAD_STOP_GAP + 3.)
-    assert self.drive(la, 2.5, LEAD_STOP_GAP + 1., seconds=1.) == -LEAD_STOP_HANDBACK  # at a crawl it brakes on, up to it
+    out = self.drive(la, 2.5, 12.)  # held
+    for d in np.linspace(12., LEAD_STOP_GAP + 1., 40):  # crawling up to it
+      out = la.update(2.5, lead(d, 0.), NO_STOP, PLAN_BRAKE_GENTLE, out if out is not None else 0., 2.2)
+    assert out < -1.3  # at a crawl it brakes on, however much it needs
 
   def test_holds_through_a_dropout(self):
     la = LeadApproach()
+    self.drive(la, 10., LEAD_STOP_GAP + 80.)
     out = self.drive(la, 10., LEAD_STOP_GAP + 40.)
     assert la.update(10., NO_LEAD, NO_STOP, PLAN_BRAKE_GENTLE, out, 2.2) == out
 
   def test_eases_out(self):
     la = LeadApproach()
-    out = self.drive(la, 10., LEAD_STOP_GAP + 43.)
-    assert out < -1.
+    self.drive(la, 10., LEAD_STOP_GAP + 80.)
+    out = self.drive(la, 10., LEAD_STOP_GAP + 50.)
+    assert out < -0.9
     out = self.drive(la, 10., 50., v_lead=10., seconds=1.)  # the car ahead drove off: released, eased up
-    assert -1. < out < 0.
+    assert -1. <= out < 0.
     assert self.drive(la, 10., 50., v_lead=10., seconds=3.) is None
 
   def test_the_model_stopping_short_keeps_its_braking(self):
     la = LeadApproach()
+    self.drive(la, 10., 90.)
     self.drive(la, 10., 50., model=model_stop(20.))
     assert la.model_short
     self.drive(la, 10., 50., model=model_stop(44.))
