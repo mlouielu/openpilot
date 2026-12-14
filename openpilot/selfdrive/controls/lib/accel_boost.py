@@ -891,12 +891,23 @@ class SetSpeedLowered:
 # The sideways accel allowed is the driver's: at the apex of 15-24 m corners entered from 25+ mph, 2.80 median, 2.55 to
 # 3.30 the quartiles (17 corners, drives 2-26); in 200-300 m highway curves at 50-60 mph 1.7-2.4 themselves and up to
 # 2.7 accepted from openpilot. Less at speed, as drivers tolerate (Reymond, Kemeny, Droulez & Berthoz, Human Factors
-# 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014)
+# 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014). Those figures are at the car (orientationRate.z[0] / v);
+# the envelope reads the path ahead, whose curvature near drive 28's 24 m apex ran 1.2x that (the recorded cap within
+# 10 m of the apex inverts to 0.043-0.044 1/m against 0.036 under the car), so the driver's 2.8 at the car is about 3.4
+# on the path: 3.3 at low speed. One corner's evidence; the car's apex sideways is logged to check it
+# Standard, the cap is the even braking to the tightest point: the gentlest profile that makes the apex speed, and the
+# earliest, from the whole horizon (drive 28's 24 m corner: from 158 m before the apex, the driver from 106). With a plan
+# brake profile tapped on the screen (gentle, early, late) the bend is approached as that profile approaches a stop:
+# gliding at PLAN_BRAKE_GLIDE_ACCEL (or the even braking when that is gentler still) until the even braking reaches the
+# profile's start, then braking at its share of it, down to CURVE_PROFILE_FLOOR. The driver's own corners (20 of 15-28 m
+# entered from 25-37 mph, drives 4-28): off the gas 106 m before the apex (86-130 the quartiles), peak -2.44 (-2.75 to
+# -2.26). A heuristic fitted to the driver, as the plan brake's profiles are, not a control law
 CURVE_HORIZON = 8.  # s
-CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [2.8, 2.6]  # m/s: m/s^2 sideways allowed
+CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [3.3, 2.6]  # m/s: m/s^2 sideways allowed, on the model's path
 CURVE_MIN_DIST = 10.  # m
 CURVE_MARGIN = 0.5  # m/s under the speed now before a bend counts
-CURVE_FLOOR = -1.5  # m/s^2
+CURVE_FLOOR = -1.5  # m/s^2, the even braking's
+CURVE_PROFILE_FLOOR = -2.0  # m/s^2, a profile's: under the driver's peaks
 CURVE_RATE_DOWN, CURVE_RATE_UP = 0.8, 0.5  # m/s^3
 CURVE_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
 
@@ -922,16 +933,21 @@ def curve_envelope(v_ego, model) -> CurveEnvelope | None:
                        abs(float(rate.z[0])) / max(float(speeds[0]), 3.))
 
 
-def curve_accel(v_ego, model):
-  """m/s^2 to slow for the bends on the model's path, None for none"""
+def curve_need(v_ego, model) -> float | None:
+  """m/s^2 of even braking to the tightest point on the model's path that needs slowing for, None without one"""
   env = curve_envelope(v_ego, model)
   if env is None:
     return None
   slow = env.v_ok < v_ego - CURVE_MARGIN
   if not slow.any():
     return None
-  need = (env.v_ok[slow] ** 2 - v_ego ** 2) / (2 * np.maximum(env.dists[slow], CURVE_MIN_DIST))
-  return max(float(np.min(need)), CURVE_FLOOR)
+  return float(-np.min((env.v_ok[slow] ** 2 - v_ego ** 2) / (2 * np.maximum(env.dists[slow], CURVE_MIN_DIST))))
+
+
+def curve_accel(v_ego, model):
+  """m/s^2 to slow for the bends on the model's path, None for none"""
+  need = curve_need(v_ego, model)
+  return None if need is None else max(-need, CURVE_FLOOR)
 
 
 def curve_exit_accel(v_ego, model):
@@ -954,13 +970,25 @@ class CurveLimit:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.cap = None
+    self.braking = False  # on a profile: done gliding
 
   def reset(self):
     self.cap = None
+    self.braking = False
 
-  def update(self, v_ego, model, a_now):
-    """The cap on the request, None for none. a_now: the request it starts from"""
-    target = curve_accel(v_ego, model)
+  def update(self, v_ego, model, a_now, mode=0):
+    """The cap on the request, None for none. a_now: the request it starts from; mode: MazdaPlanBrake's, a profile's
+    glide-then-brake or the even braking"""
+    need = curve_need(v_ego, model)
+    profile = PLAN_BRAKE_PROFILES.get(mode)
+    if need is None:
+      target, self.braking = None, False
+    elif profile is None:
+      target = max(-need, CURVE_FLOOR)
+    else:
+      target, self.braking = profile_brake(need, profile, self.braking, CURVE_PROFILE_FLOOR)
+      if not self.braking:
+        target = max(target, -need)
     if target is not None:
       start = min(a_now, CURVE_RELEASE) if self.cap is None else self.cap
       self.cap = float(np.clip(target, start - CURVE_RATE_DOWN * self.dt, start + CURVE_RATE_UP * self.dt))
@@ -1010,6 +1038,16 @@ PLAN_BRAKE_MIN_SPEED = 3.  # m/s, under it the model's own stop and the MPC's le
 PLAN_BRAKE_FLOOR = -1.5  # m/s^2
 PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RATE_UP = 0.8, 0.5  # m/s^3
 PLAN_BRAKE_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
+
+
+def profile_brake(need: float, profile, braking: bool, floor: float) -> tuple[float, bool]:
+  """A profile's target for an even braking need: gliding until the need reaches the profile's start, then its share of
+  the need down to floor, braking on until the need is under PLAN_BRAKE_GLIDE_OFF. Returns (target, braking)"""
+  start, share_bp, share_v = profile
+  braking = need >= (PLAN_BRAKE_GLIDE_OFF if braking else start)
+  if not braking:
+    return PLAN_BRAKE_GLIDE_ACCEL, False
+  return max(-float(np.interp(need, share_bp, share_v)) * need, floor), True
 
 
 def plan_implied_accel(v_ego: float, model) -> float | None:
@@ -1072,11 +1110,8 @@ class PlanBrake:
   def gentle(self, v_ego, v_low, d_low, profile):
     """glide, then a share of the even braking to the plan's lowest speed where it gets there"""
     need = max(v_ego ** 2 - v_low ** 2, 0.) / (2 * max(d_low, 0.5))
-    start, share_bp, share_v = profile
-    self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else start)
-    if not self.braking:
-      return PLAN_BRAKE_GLIDE_ACCEL
-    return max(-float(np.interp(need, share_bp, share_v)) * need, PLAN_BRAKE_FLOOR)
+    target, self.braking = profile_brake(need, profile, self.braking, PLAN_BRAKE_FLOOR)
+    return target
 
 
 # Lead stop, the Mazda's. Behind a stopped car the MPC keeps the bar's time x our speed (4 bars: 56 m at 25 mph) and the
@@ -1138,9 +1173,7 @@ class LeadStop:
       if need > LEAD_STOP_HANDBACK and v_ego > LEAD_STOP_HANDBACK_SPEED:
         self.handed_back = True
       else:
-        start, share_bp, share_v = profile
-        self.braking = need >= (PLAN_BRAKE_GLIDE_OFF if self.braking else start)
-        target = max(-float(np.interp(need, share_bp, share_v)) * need, -LEAD_STOP_HANDBACK) if self.braking else PLAN_BRAKE_GLIDE_ACCEL
+        target, self.braking = profile_brake(need, profile, self.braking, -LEAD_STOP_HANDBACK)
         low = plan_low_point(model)  # stopping within its horizon
         self.model_short = low is not None and low[0] < LEAD_STOP_V and low[1] < d - LEAD_STOP_GAP - LEAD_STOP_SHORT
     if target is None:

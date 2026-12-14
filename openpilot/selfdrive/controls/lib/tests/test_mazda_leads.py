@@ -524,7 +524,7 @@ class TestBendFloor:
 
   def test_the_tightest_sideways_accel_leaves_less_for_the_pull(self):
     gentle = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=1.2), a_cruise=5.)  # a gentle bend ahead, 1.2 of 2.8 sideways now
-    firm = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=2.75), a_cruise=5.)  # nearly all of it sideways now: a fifth of the pull left
+    firm = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=0.95 * self.LAT), a_cruise=5.)  # nearly all of it sideways now: a third of the pull left
     assert 0. < firm < gentle
     assert self.floor(-0.7, plan(self.CORNER, lat_now=self.LAT)) == pytest.approx(0., abs=0.01)  # all of it sideways: none
 

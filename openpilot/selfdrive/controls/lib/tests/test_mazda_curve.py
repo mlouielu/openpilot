@@ -5,10 +5,10 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, PLAN_BRAKE_GENTLE, \
-  PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, PLAN_BRAKE_STANDARD, \
-  SET_LOWERED_TIME, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, longitudinal_source, \
-  path_lat_accel, plan_implied_accel
+from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_PROFILE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, \
+  PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, \
+  PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, final_stop_accel, \
+  longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -44,6 +44,13 @@ class TestSetSpeedLowered:
     assert not sl.update(55 * MPH, 57 * MPH)
 
 
+def settle_curve(cl, v, model, mode, seconds=5.):
+  cap = None
+  for _ in range(round(seconds / DT_MDL)):
+    cap = cl.update(v, model, 0., mode)
+  return cap
+
+
 class TestCurveLimit:
   def test_straight_or_gentle_isnt(self):
     v = 65 * MPH
@@ -72,6 +79,17 @@ class TestCurveLimit:
     assert caps[-1] is None
     released = [c for c in caps if c is not None]
     assert np.all(np.diff(released) >= 0.)
+
+  def test_a_profile_glides_then_brakes(self):
+    v = 35 * MPH  # a 25 m bend: 2.8 m/s^2 sideways allows 8.4 m/s there
+    far, near = path(v, 25., starts_in=6.), path(v, 25., starts_in=2.5)  # 94 m off: even braking 0.9; 39 m: 2.2
+    cl = CurveLimit()
+    assert settle_curve(cl, v, far, PLAN_BRAKE_LATE) == PLAN_BRAKE_GLIDE_ACCEL  # under late's 1.3 start: gliding
+    assert settle_curve(cl, v, near, PLAN_BRAKE_LATE) == CURVE_PROFILE_FLOOR  # over it: the need, down to the profile's floor
+    assert np.isclose(settle_curve(cl, v, far, PLAN_BRAKE_LATE), curve_accel(v, far))  # braking on while the need is over 0.5
+    assert np.isclose(settle_curve(CurveLimit(), v, far, PLAN_BRAKE_STANDARD), curve_accel(v, far))  # standard: even braking from far
+    gentle = path(v, 70., starts_in=6.)  # a 70 m bend 94 m off: even braking 0.26, gentler than the glide
+    assert np.isclose(settle_curve(CurveLimit(), v, gentle, PLAN_BRAKE_LATE), curve_accel(v, gentle))
 
   def test_source(self):
     assert longitudinal_source(3, False, 0., 0., 0., 0., ("curve",)) == "curve"

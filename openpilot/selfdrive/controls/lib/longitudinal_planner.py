@@ -254,7 +254,7 @@ class LongitudinalPlanner:
       candidates.append((lead_stop, LongitudinalPlanSource.lead0, False))
       caps.append("plan")
     if self.curve_limit is not None:
-      cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev)
+      cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev, self.mazda_plan_brake.mode())
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, False))
         caps.append("curve")
