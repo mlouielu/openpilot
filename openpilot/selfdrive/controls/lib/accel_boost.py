@@ -711,9 +711,13 @@ class SetSpeedLowered:
 # Curve limit, the Mazda's. Upstream slows for a curve only once the model's path within 6 s reaches 2.8 m/s^2
 # sideways at the model's own planned speeds, by -0.5. Along the model's path within CURVE_HORIZON, the speed each
 # bend allows at CURVE_LAT_ACCEL sideways, and the steady slowdown that gets there by then, cap the request: a ramp's
-# bend ahead is slowed for well before it, not in it. Only once the model's path follows the ramp (in its lane)
+# bend ahead is slowed for well before it, not in it. Only once the model's path follows the ramp (in its lane).
+# The sideways accel allowed is the driver's: at the apex of 15-24 m corners entered from 25+ mph, 2.80 median, 2.55 to
+# 3.30 the quartiles (17 corners, drives 2-26); in 200-300 m highway curves at 50-60 mph 1.7-2.4 themselves and up to
+# 2.7 accepted from openpilot. Less at speed, as drivers tolerate (Reymond, Kemeny, Droulez & Berthoz, Human Factors
+# 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014)
 CURVE_HORIZON = 8.  # s
-CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [2.0, 2.6]  # m/s: m/s^2 sideways allowed, more at highway speed
+CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [2.8, 2.6]  # m/s: m/s^2 sideways allowed
 CURVE_MIN_DIST = 10.  # m
 CURVE_MARGIN = 0.5  # m/s under the speed now before a bend counts
 CURVE_FLOOR = -1.5  # m/s^2
