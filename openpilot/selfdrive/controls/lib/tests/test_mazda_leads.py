@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, model_pull
+  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, model_pull
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -463,10 +463,52 @@ class TestModelPull:
     assert model_pull(0.8, 0.2, 10., 20.) == 0.2
     assert model_pull(0.8, -0.5, 25., 20.) == -0.5
 
-  def test_nothing_while_the_model_slows(self):
-    assert model_pull(-0.2, 1.0, 10., 20.) == -0.2
+  def test_fades_as_the_model_slows(self):
+    assert model_pull(-0.3, 1.0, 10., 20.) == -0.3  # the glide to a light: nothing
+    assert model_pull(-0.1, 1.0, 10., 20.) == pytest.approx(0.05)  # half the lift
+    assert abs(model_pull(-0.01, 1.0, 10., 20.) - model_pull(0.01, 1.0, 10., 20.)) < 0.05  # no step at zero
+
+  def test_none_when_the_models_plan_stops_or_slows(self):
+    assert model_pull(0.0, 1.0, 10., 20., model=plan([10., 10., 11., 11.])) == pytest.approx(MODEL_PULL_OVER)  # an open road
+    assert model_pull(0.0, 1.0, 10., 20., model=plan([10., 6., 0., 0.])) == 0.0  # a light ahead
+    assert model_pull(0.0, 1.0, 10., 20., model=plan([10., 10., 10., 10.], stop=True)) == 0.0
+    assert model_pull(0.0, 1.0, 10., 20., model=plan([10., 8., 7., 6.])) == 0.0  # the plan slowing 0.5 over 6 s: a closing car it sees
+    assert model_pull(0.0, 1.0, 10., 20., model=plan([10., 9., 8., 8.])) == pytest.approx(0.3 * 0.27, abs=0.03)  # -0.33 over 6 s: fading
 
   def test_at_most_over_above_the_model(self):
     assert model_pull(0.1, 1.0, 10., 20.) == pytest.approx(0.1 + MODEL_PULL_OVER)
-    assert model_pull(0.1, 1.0, 10., 20., lead_d=10.) == 0.1  # a lead 1 s ahead: the model follows it
-    assert model_pull(0.1, 1.0, 10., 20., lead_d=30.) == pytest.approx(0.1 + MODEL_PULL_OVER)  # 3 s ahead: the open road
+    assert model_pull(0.1, 1.0, 10., 20., lead=lead(10., 10.)) == 0.1  # a lead 1 s ahead: the model follows it
+    assert model_pull(0.1, 1.0, 10., 20., lead=lead(30., 10.)) == pytest.approx(0.1 + MODEL_PULL_OVER)  # 3 s ahead, matched: the open road
+    assert model_pull(0.1, 1.0, 10., 20., lead=lead(40., 6.)) == 0.1  # 4 s ahead but 10 s to collision: none
+    assert model_pull(0.1, 1.0, 10., 20., lead=lead(60., 6.)) == pytest.approx(0.1 + MODEL_PULL_OVER * 0.5)  # 15 s: half
+
+
+def plan(speeds, stop=False, lat=1.2):
+  """a modelV2 whose plan runs through these speeds at 0, 3, 6 and 10 s, lat m/s^2 sideways at its slowest"""
+  t = list(np.linspace(0., 10., 33))
+  x = np.interp(t, [0., 3., 6., 10.], speeds)
+  pos = list(np.cumsum(x * (t[1] - t[0])))
+  rate = [lat / max(min(x), 0.1) if k == int(np.argmin(x)) else 0. for k in range(len(t))]
+  return SimpleNamespace(velocity=SimpleNamespace(t=t, x=list(x)), position=SimpleNamespace(x=pos), orientationRate=SimpleNamespace(z=rate, t=t),
+                         action=SimpleNamespace(shouldStop=stop))
+
+
+class TestBendFloor:
+  V = 8.  # 18 mph into a corner
+
+  def test_the_corner(self):
+    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), None) == 0.0  # the plan is back up in 6 s: hold the speed
+
+  def test_a_slowing_plan_keeps_its_braking(self):
+    assert bend_floor(-0.7, self.V, plan([8., 6., 5., 5.]), None) == pytest.approx(-0.5, abs=0.01)  # 6 s on, 3 m/s slower
+    assert bend_floor(-0.3, self.V, plan([8., 6., 5., 5.]), None) == -0.3  # the model asking less stands
+
+  def test_a_stop_a_straight_a_lead_and_no_plan_are_left_alone(self):
+    assert bend_floor(-0.7, self.V, plan([8., 4., 0., 0.]), None) == -0.7
+    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.], lat=0.2), None) == -0.7  # no bend: whatever it slows for is its own
+    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.], stop=True), None) == -0.7
+    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 15.) == -0.7  # a lead 1.9 s ahead
+    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 30.) == 0.0  # 3.75 s ahead: open road
+    short = SimpleNamespace(velocity=SimpleNamespace(t=[0., 5.], x=[8., 8.]), position=SimpleNamespace(x=[0., 40.]),
+                            action=SimpleNamespace(shouldStop=False))  # a plan under 10 s: none
+    assert bend_floor(-0.7, self.V, short, None) == -0.7

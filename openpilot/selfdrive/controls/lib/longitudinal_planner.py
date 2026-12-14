@@ -9,8 +9,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadStop, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, \
-  longitudinal_source, model_pull, path_lat_accel, plan_implied_accel
+  PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, bend_floor, \
+  lead_braking, longitudinal_source, model_pull, path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -214,9 +214,11 @@ class LongitudinalPlanner:
         self.blended = blended
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
-      if model_led:  # the model's request under the set speed, lifted toward the stock pull only as far as the model agrees
+      if model_led:  # the model's request, no lower than its plan in a bend, under the set speed, lifted toward the stock pull as far as it agrees
         lead = sm['radarState'].leadOne
-        output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead.dRel if lead.present else None, grade, catch_up)
+        lead_d = lead.dRel if lead.present else None
+        output_a_target_e2e = bend_floor(output_a_target_e2e, v_ego, sm['modelV2'], lead_d)
+        output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'])
       elif blended:
         lead = sm['radarState'].leadOne
         following = lead.present and lead.dRel > ((t_follow if t_follow is not None else follow_time(4)) + BLEND_FOLLOW_MARGIN) * v_ego

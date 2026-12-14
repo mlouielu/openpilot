@@ -279,20 +279,74 @@ class SetSpeedBlend(SetSpeedPull):
 # limit; those the model would have avoided. Where it's softer the planner stays: under 5 s to collision the MPC
 # asked -1.56 to its -1.22, and it asked -1.2 where even braking to a light needed -1.85 (the plan brake covers it)
 # Model pull: the set speed lifts the model's request toward the stock MRCC's pull, but no more than MODEL_PULL_OVER
-# above what the model asks, nothing while the model slows, and fading out within a lead's gap (the model follows it)
+# above what the model asks, fading out as the model slows (drives 24, 26: on an open road the model's request
+# hovers about 0, crossing it 22-33 times a minute; a lift switched by its sign jerked the request 6.0 m/s^3 at the
+# 99th percentile near the set speed, the fade 0.6; 40 % of open-road time sat 5+ mph under the set speed with the
+# model at -0.00, the lift averaging +0.13, the fade's +0.20. Fading from -0.1 to -0.4 instead lifted the model's
+# -0.3 glide to a red light and its slowing on a closing lead: exploit_sim's model stops crashed 15 for 12), within
+# a lead's gap (the model follows it), and as the model's own plan slows (a glide to a light at -0.27, a closing lead
+# the camera lost for a second but the model still sees: the plan reads them, the request alone doesn't; on the open
+# road the plan gates cost 0.02 of the lift)
 MODEL_PULL_OVER = 0.3  # m/s^2
 MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W = [1.5, 2.5], [0., 1.]  # s behind a lead: no pull / full
+MODEL_PULL_TTC_BP, MODEL_PULL_TTC_W = [10., 20.], [0., 1.]  # s to a lead at the closing speed: no pull / full (exploit_sim: closing
+                                                            # 3.3 m/s at 2.5 s with the lift on, the MPC then braked -0.72 for -0.30)
+MODEL_PULL_VETO_BP, MODEL_PULL_VETO_W = [-0.2, 0.], [0., 1.]  # the model's request: slowing, no pull / full
+MODEL_PULL_PLAN_BP, MODEL_PULL_PLAN_W = [-0.4, -0.15], [0., 1.]  # what the model's plan implies 6-10 s on: slowing, no pull / full
+PLAN_STOP_V = 1.5  # m/s: a plan down to this is a stop, the model's own
 
 
-def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, lead_d: float | None = None, grade: float = 0.,
-               catch_up: float = 0.) -> float:
-  """The model's request clipped to cruise (never over the set speed), lifted toward the stock pull as far as the model agrees"""
+def plan_stops(model) -> bool:
+  """Whether the model means to stop: shouldStop, or its plan down to PLAN_STOP_V"""
+  if getattr(getattr(model, 'action', None), 'shouldStop', False):
+    return True
+  low = plan_low_point(model)
+  return low is not None and low[0] < PLAN_STOP_V
+
+
+def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, lead=None, grade: float = 0.,
+               catch_up: float = 0., model=None) -> float:
+  """The model's request clipped to cruise (never over the set speed), lifted toward the stock pull as far as the model agrees.
+  lead: the radar's, present or not"""
   base = min(a_model, a_cruise)
-  if a_model < 0.:
+  w = float(np.interp(a_model, MODEL_PULL_VETO_BP, MODEL_PULL_VETO_W))
+  if lead is not None and lead.present:
+    w *= float(np.interp(lead.dRel / max(v_ego, 1.), MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W))
+    closing = v_ego - lead.vLead
+    if closing > 0.1:
+      w *= float(np.interp(lead.dRel / closing, MODEL_PULL_TTC_BP, MODEL_PULL_TTC_W))
+  if model is not None:
+    if plan_stops(model):
+      return base
+    implied = plan_implied_accel(v_ego, model)
+    if implied is not None:
+      w *= float(np.interp(implied, MODEL_PULL_PLAN_BP, MODEL_PULL_PLAN_W))
+  if w <= 0.:
     return base
-  w = float(np.interp(lead_d / max(v_ego, 1.), MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W)) if lead_d is not None else 1.
   pull = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up), base + MODEL_PULL_OVER * w)
   return max(base, pull)
+
+
+# Bend floor, model-led: the model slows for a bend more than the Mazda's driver (drive 26: a 20 m corner taken at
+# 7-10 mph, 1.1-1.3 sideways, the driver's median 2.44), its request still -0.5 past the apex while its own plan
+# 6 s on read 15-20 mph. In a bend (the path's sideways accel BEND_FLOOR_LAT or more; stops read 0.0-0.2, that corner
+# 0.8-1.9) on an open road, the plan not a stop, the request is floored at what the plan 6 or 10 s on implies
+# (plan_implied_accel); the curve limit still caps the speed through the bend. Not on a straight: a stop's braking
+# builds past what its plan averages over 6 or 10 s, and a floor there would ease the model off the brake into the stop
+BEND_FLOOR_LAT = 0.5  # m/s^2
+BEND_FLOOR_GAP = 2.5  # s: a lead nearer than this is the MPC's and the model's to follow
+
+
+def bend_floor(a_model: float, v_ego: float, model, lead_d: float | None) -> float:
+  """The model's request, no lower than its own plan implies through a bend on an open road"""
+  if lead_d is not None and lead_d < BEND_FLOOR_GAP * v_ego:
+    return a_model
+  if plan_stops(model) or path_lat_accel(model) < BEND_FLOOR_LAT:
+    return a_model
+  implied = plan_implied_accel(v_ego, model)
+  if implied is None:
+    return a_model
+  return max(a_model, min(implied, 0.))
 
 
 # Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes
