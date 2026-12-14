@@ -328,25 +328,27 @@ def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, l
 
 
 # Bend floor, model-led: the model slows for a bend more than the Mazda's driver (drive 26: a 20 m corner taken at
-# 7-10 mph, 1.1-1.3 sideways, the driver's median 2.44), its request still -0.5 past the apex while its own plan
-# 6 s on read 15-20 mph. In a bend (the path's sideways accel BEND_FLOOR_LAT or more; stops read 0.0-0.2, that corner
-# 0.8-1.9) on an open road, the plan not a stop, the request is floored at what the plan 6 or 10 s on implies
-# (plan_implied_accel); the curve limit still caps the speed through the bend. Not on a straight: a stop's braking
-# builds past what its plan averages over 6 or 10 s, and a floor there would ease the model off the brake into the stop
+# 7-10 mph, 1.1-1.3 sideways, the driver's median 2.44 and 90th percentile 3.43 across drives 5-22), its request still
+# -0.5 past the apex. In a bend (the path's sideways accel BEND_FLOOR_LAT or more; stops read 0.0-0.2, that corner
+# 0.8-1.9) on an open road, the plan not a stop, the request is floored at the slowing the curve limit's own envelope
+# needs: the speed each bend on the path allows at CURVE_LAT_V sideways, v = sqrt(a_lat / curvature), and the steady
+# deceleration that reaches it (curve_accel). The same envelope caps the request from above (CurveLimit), so the bend
+# is driven at the envelope whatever the model asks. Basis: the lateral-acceleration speed envelope of the g-g diagram
+# (Milliken & Milliken, Race Car Vehicle Dynamics, 1995), drivers holding a speed-dependent lateral ceiling (Reymond,
+# Kemeny, Droulez & Berthoz, Human Factors 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014). That corner
+# at 2.0 sideways allows 14 mph, not 7
 BEND_FLOOR_LAT = 0.5  # m/s^2
 BEND_FLOOR_GAP = 2.5  # s: a lead nearer than this is the MPC's and the model's to follow
 
 
 def bend_floor(a_model: float, v_ego: float, model, lead_d: float | None) -> float:
-  """The model's request, no lower than its own plan implies through a bend on an open road"""
+  """The model's request, no lower than the curve envelope needs through a bend on an open road"""
   if lead_d is not None and lead_d < BEND_FLOOR_GAP * v_ego:
     return a_model
   if plan_stops(model) or path_lat_accel(model) < BEND_FLOOR_LAT:
     return a_model
-  implied = plan_implied_accel(v_ego, model)
-  if implied is None:
-    return a_model
-  return max(a_model, min(implied, 0.))
+  need = curve_accel(v_ego, model)
+  return max(a_model, min(need, 0.) if need is not None else 0.)
 
 
 # Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes

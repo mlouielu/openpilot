@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, model_pull
+  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, curve_accel, model_pull
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -497,11 +497,16 @@ class TestBendFloor:
   V = 8.  # 18 mph into a corner
 
   def test_the_corner(self):
-    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), None) == 0.0  # the plan is back up in 6 s: hold the speed
+    m = plan([8., 7., 8., 11.])  # 1.2 sideways at 7 m/s: a 41 m bend, 9 m/s allowed at 2.0 sideways
+    assert curve_accel(self.V, m) is None
+    assert bend_floor(-0.7, self.V, m, None) == 0.0  # the envelope needs no slowing: hold the speed
 
-  def test_a_slowing_plan_keeps_its_braking(self):
-    assert bend_floor(-0.7, self.V, plan([8., 6., 5., 5.]), None) == pytest.approx(-0.5, abs=0.01)  # 6 s on, 3 m/s slower
-    assert bend_floor(-0.3, self.V, plan([8., 6., 5., 5.]), None) == -0.3  # the model asking less stands
+  def test_a_tight_bend_keeps_the_envelopes_braking(self):
+    m = plan([8., 6., 5., 5.], lat=3.0)  # 3.0 sideways at 5 m/s: an 8 m bend, 4.1 m/s allowed
+    need = curve_accel(self.V, m)
+    assert -1.0 < need < -0.4
+    assert bend_floor(-1.5, self.V, m, None) == pytest.approx(need)  # the model braking harder than the envelope: the envelope's
+    assert bend_floor(-0.3, self.V, m, None) == -0.3  # the model asking less stands
 
   def test_a_stop_a_straight_a_lead_and_no_plan_are_left_alone(self):
     assert bend_floor(-0.7, self.V, plan([8., 4., 0., 0.]), None) == -0.7
@@ -510,5 +515,5 @@ class TestBendFloor:
     assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 15.) == -0.7  # a lead 1.9 s ahead
     assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 30.) == 0.0  # 3.75 s ahead: open road
     short = SimpleNamespace(velocity=SimpleNamespace(t=[0., 5.], x=[8., 8.]), position=SimpleNamespace(x=[0., 40.]),
-                            action=SimpleNamespace(shouldStop=False))  # a plan under 10 s: none
+                            action=SimpleNamespace(shouldStop=False))  # no orientation rate: not a bend
     assert bend_floor(-0.7, self.V, short, None) == -0.7
