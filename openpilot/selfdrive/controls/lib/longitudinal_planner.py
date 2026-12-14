@@ -214,10 +214,10 @@ class LongitudinalPlanner:
         self.blended = blended
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
-      if model_led:  # the model's request, no lower than its plan in a bend, under the set speed, lifted toward the stock pull as far as it agrees
+      if model_led:  # the model's request, no lower than the curve envelope in a bend, under the set speed, lifted toward the stock pull as far as it agrees
         lead = sm['radarState'].leadOne
         lead_d = lead.dRel if lead.present else None
-        output_a_target_e2e = bend_floor(output_a_target_e2e, v_ego, sm['modelV2'], lead_d)
+        output_a_target_e2e = bend_floor(output_a_target_e2e, a_cruise, v_ego, v_cruise, sm['modelV2'], lead_d, grade, catch_up)
         output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'])
       elif blended:
         lead = sm['radarState'].leadOne

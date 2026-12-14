@@ -9,7 +9,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, curve_accel, model_pull
+  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, curve_accel, curve_exit_accel, model_pull, \
+  stock_cruise_accel
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -483,37 +484,65 @@ class TestModelPull:
     assert model_pull(0.1, 1.0, 10., 20., lead=lead(60., 6.)) == pytest.approx(0.1 + MODEL_PULL_OVER * 0.5)  # 15 s: half
 
 
-def plan(speeds, stop=False, lat=1.2):
-  """a modelV2 whose plan runs through these speeds at 0, 3, 6 and 10 s, lat m/s^2 sideways at its slowest"""
+def plan(speeds, stop=False, lat=1.2, lat_now=0.):
+  """a modelV2 whose plan runs through these speeds at 0, 3, 6 and 10 s, lat m/s^2 sideways at its slowest, lat_now at the car"""
   t = list(np.linspace(0., 10., 33))
   x = np.interp(t, [0., 3., 6., 10.], speeds)
   pos = list(np.cumsum(x * (t[1] - t[0])))
   rate = [lat / max(min(x), 0.1) if k == int(np.argmin(x)) else 0. for k in range(len(t))]
+  rate[0] = lat_now / max(x[0], 0.1)
   return SimpleNamespace(velocity=SimpleNamespace(t=t, x=list(x)), position=SimpleNamespace(x=pos), orientationRate=SimpleNamespace(z=rate, t=t),
                          action=SimpleNamespace(shouldStop=stop))
 
 
 class TestBendFloor:
-  V = 8.  # 18 mph into a corner
+  V, V_SET, A_CRUISE = 8., 15., 1.0  # 18 mph in a corner, set 34: 1.2 sideways now is a bend the set speed couldn't hold
+  CORNER = [8., 7., 8., 11.]  # the plan does not slow: 7 m/s in 3 s, back up by 6
 
-  def test_the_corner(self):
-    m = plan([8., 7., 8., 11.])  # 1.2 sideways at 7 m/s: a 41 m bend, 9 m/s allowed at 2.0 sideways
+  def floor(self, a_model, model, lead_d=None, a_cruise=A_CRUISE, v_set=V_SET):
+    return bend_floor(a_model, a_cruise, self.V, v_set, model, lead_d)
+
+  def test_under_the_envelope_the_car_is_pulled_up_to_it(self):
+    m = plan(self.CORNER, lat_now=1.2)  # 1.2 sideways at 7 m/s ahead: a 41 m bend 22 m on, 9 m/s allowed at 2.0 sideways
     assert curve_accel(self.V, m) is None
-    assert bend_floor(-0.7, self.V, m, None) == 0.0  # the envelope needs no slowing: hold the speed
+    out = curve_exit_accel(self.V, m)
+    assert 0.2 < out < 0.4  # (9^2 - 8^2) / (2 * 22), by the share 1.57 of 2.0 sideways at the bend leaves
+    assert self.floor(-0.7, m) == pytest.approx(out)
 
-  def test_a_tight_bend_keeps_the_envelopes_braking(self):
-    m = plan([8., 6., 5., 5.], lat=3.0)  # 3.0 sideways at 5 m/s: an 8 m bend, 4.1 m/s allowed
-    need = curve_accel(self.V, m)
-    assert -1.0 < need < -0.4
-    assert bend_floor(-1.5, self.V, m, None) == pytest.approx(need)  # the model braking harder than the envelope: the envelope's
-    assert bend_floor(-0.3, self.V, m, None) == -0.3  # the model asking less stands
+  def test_at_the_envelope_the_speed_is_held(self):
+    m = plan([8., 7.99, 8., 8.], lat=2.0, lat_now=2.0)  # 2.0 sideways at 8 m/s: the bend allows the speed now
+    assert self.floor(-0.7, m) == pytest.approx(0., abs=0.01)
+    assert self.floor(0.2, m) == 0.2  # the model asking more stands
 
-  def test_a_stop_a_straight_a_lead_and_no_plan_are_left_alone(self):
-    assert bend_floor(-0.7, self.V, plan([8., 4., 0., 0.]), None) == -0.7
-    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.], lat=0.2), None) == -0.7  # no bend: whatever it slows for is its own
-    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.], stop=True), None) == -0.7
-    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 15.) == -0.7  # a lead 1.9 s ahead
-    assert bend_floor(-0.7, self.V, plan([8., 7., 8., 11.]), 30.) == 0.0  # 3.75 s ahead: open road
+  def test_over_the_envelope_the_floor_is_its_slowing(self):
+    m = plan([8., 7.99, 8., 8.], lat=3.0, lat_now=1.2)  # 3.0 sideways at 8 m/s 22 m on: 6.5 m/s allowed there
+    out = curve_exit_accel(self.V, m)
+    assert -0.6 < out < -0.3
+    assert self.floor(-1.5, m) == pytest.approx(out)  # the model braking harder than the envelope: the envelope's
+    assert self.floor(-0.3, m) == -0.3  # the model asking less stands
+
+  def test_the_tightest_sideways_accel_leaves_less_for_the_pull(self):
+    gentle, firm = self.floor(-0.7, plan(self.CORNER, lat_now=1.2)), self.floor(-0.7, plan(self.CORNER, lat_now=1.9))
+    assert 0. < firm < gentle
+    assert self.floor(-0.7, plan(self.CORNER, lat_now=2.0)) == pytest.approx(0., abs=0.01)  # all of it sideways: none
+
+  def test_never_over_the_set_speed_or_the_stock_pull(self):
+    m = plan(self.CORNER, lat=0.6, lat_now=1.2)  # a 12.8 m/s bend ahead: the envelope allows 1.8
+    assert self.floor(-0.7, m) == pytest.approx(stock_cruise_accel(self.V, self.V_SET))
+    assert self.floor(-0.7, m, a_cruise=0.1) == pytest.approx(0.1)
+
+  def test_left_alone(self):
+    bend = plan(self.CORNER, lat_now=1.2)
+    assert self.floor(-0.7, plan([8., 6., 5., 5.], lat_now=1.2)) == -0.7  # the plan slows: braking for something real
+    assert self.floor(-0.7, plan([8., 4., 0., 0.], lat_now=1.2)) == -0.7  # a stop
+    assert self.floor(-0.7, plan(self.CORNER, stop=True, lat_now=1.2)) == -0.7
+    assert self.floor(-0.7, plan(self.CORNER)) == -0.7  # straight under the car: the bend ahead is the model's to slow for
+    assert self.floor(-0.7, bend, 15.) == -0.7  # a lead 1.9 s ahead
+    assert self.floor(-0.7, bend, 30.) > 0.2  # 3.75 s ahead: open road
     short = SimpleNamespace(velocity=SimpleNamespace(t=[0., 5.], x=[8., 8.]), position=SimpleNamespace(x=[0., 40.]),
-                            action=SimpleNamespace(shouldStop=False))  # no orientation rate: not a bend
-    assert bend_floor(-0.7, self.V, short, None) == -0.7
+                            action=SimpleNamespace(shouldStop=False))  # no path
+    assert self.floor(-0.7, short) == -0.7
+
+  def test_the_bend_fades_in(self):
+    faded = self.floor(-0.7, plan(self.CORNER, lat_now=0.4))  # the set speed would use 0.65 of the envelope here
+    assert -0.7 < faded < self.floor(-0.7, plan(self.CORNER, lat_now=1.2))

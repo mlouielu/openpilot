@@ -1,3 +1,5 @@
+from typing import NamedTuple
+
 import numpy as np
 from openpilot.cereal import log
 from openpilot.common.constants import CV
@@ -329,26 +331,42 @@ def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, l
 
 # Bend floor, model-led: the model slows for a bend more than the Mazda's driver (drive 26: a 20 m corner taken at
 # 7-10 mph, 1.1-1.3 sideways, the driver's median 2.44 and 90th percentile 3.43 across drives 5-22), its request still
-# -0.5 past the apex. In a bend (the path's sideways accel BEND_FLOOR_LAT or more; stops read 0.0-0.2, that corner
-# 0.8-1.9) on an open road, the plan not a stop, the request is floored at the slowing the curve limit's own envelope
-# needs: the speed each bend on the path allows at CURVE_LAT_V sideways, v = sqrt(a_lat / curvature), and the steady
-# deceleration that reaches it (curve_accel). The same envelope caps the request from above (CurveLimit), so the bend
-# is driven at the envelope whatever the model asks. Basis: the lateral-acceleration speed envelope of the g-g diagram
-# (Milliken & Milliken, Race Car Vehicle Dynamics, 1995), drivers holding a speed-dependent lateral ceiling (Reymond,
-# Kemeny, Droulez & Berthoz, Human Factors 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014). That corner
-# at 2.0 sideways allows 14 mph, not 7
-BEND_FLOOR_LAT = 0.5  # m/s^2
+# -0.5 past the apex and not positive until 6 s after it. In a bend on an open road, the plan not a stop, the request
+# is floored at what the curve limit's own envelope allows: the speed each bend on the path allows at CURVE_LAT_V
+# sideways, v = sqrt(a_lat / curvature), the steady deceleration that reaches it before the bend (curve_accel), 0 at it,
+# and out of it the acceleration that keeps every point ahead under its allowed speed, by the longitudinal share the
+# sideways accel now leaves (curve_exit_accel), never over the stock pull or the set speed. The same envelope caps the
+# request from above (CurveLimit), so the bend is driven at the envelope whatever the model asks: slowed before, held
+# through, pulled out of. Basis: the lateral-acceleration speed envelope and friction ellipse of the g-g diagram
+# (Milliken & Milliken, Race Car Vehicle Dynamics, 1995), drivers holding a speed-dependent lateral ceiling and
+# accelerating out as it eases (Reymond, Kemeny, Droulez & Berthoz, Human Factors 2001; Bosetti, Da Lio & Saroldi,
+# Eur. Transp. Res. Rev. 2014). That corner at 2.0 sideways allows 14 mph, not 7.
+# In a bend: where the set speed would use the envelope's sideways accel, curvature * v_cruise^2 against CURVE_LAT_V at
+# the set speed, faded in from half of it (Rugh & Shamma 2000). Speed-independent, so a corner crawled at 7 mph is
+# still a bend; a straight's curvature at speed reads 0.001-0.002 (drives 24, 26: p90), 1.2 at 54 mph set, under the
+# half. Not on a straight: the envelope there is the stock pull, and the model's braking for a light would be lifted
+# to it. And only while the model's own plan agrees, the pull's band on what it implies 6-10 s on (MODEL_PULL_PLAN_BP):
+# the corner's request was -0.4 to -0.9 with its plan 15-20 mph 6 s on; a plan slowing is braking for something real
+BEND_FLOOR_SET_W = [0.5, 1.0]  # of the envelope's sideways accel at the set speed
 BEND_FLOOR_GAP = 2.5  # s: a lead nearer than this is the MPC's and the model's to follow
 
 
-def bend_floor(a_model: float, v_ego: float, model, lead_d: float | None) -> float:
-  """The model's request, no lower than the curve envelope needs through a bend on an open road"""
+def bend_floor(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, model, lead_d: float | None,
+               grade: float = 0., catch_up: float = 0.) -> float:
+  """The model's request, no lower than the curve envelope allows through a bend on an open road"""
   if lead_d is not None and lead_d < BEND_FLOOR_GAP * v_ego:
     return a_model
-  if plan_stops(model) or path_lat_accel(model) < BEND_FLOOR_LAT:
+  env = curve_envelope(v_ego, model)
+  implied = plan_implied_accel(v_ego, model)
+  if env is None or implied is None or plan_stops(model):
     return a_model
-  need = curve_accel(v_ego, model)
-  return max(a_model, min(need, 0.) if need is not None else 0.)
+  lat_set = env.curvature_now * v_cruise ** 2 / float(np.interp(v_cruise, CURVE_LAT_BP, CURVE_LAT_V))
+  w = float(np.interp(lat_set, BEND_FLOOR_SET_W, [0., 1.])) * float(np.interp(implied, MODEL_PULL_PLAN_BP, MODEL_PULL_PLAN_W))
+  if w <= 0.:
+    return a_model
+  out = curve_exit_accel(v_ego, model)
+  floor = min(out, a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up)) if out > 0. else out
+  return max(a_model, a_model + w * (floor - a_model))
 
 
 # Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes
@@ -879,20 +897,53 @@ CURVE_RATE_DOWN, CURVE_RATE_UP = 0.8, 0.5  # m/s^3
 CURVE_RELEASE = 0.5  # m/s^2: released, the cap is gone once it's back up to this
 
 
-def curve_accel(v_ego, model):
-  """m/s^2 to slow for the bends on the model's path, None for none"""
+class CurveEnvelope(NamedTuple):
+  lat_max: float  # m/s^2 sideways allowed at the speed now
+  v_ok: np.ndarray  # m/s each point on the path within CURVE_HORIZON allows
+  dists: np.ndarray  # m to each
+  curvature: np.ndarray  # 1/m at each
+  curvature_now: float  # 1/m under the car
+
+
+def curve_envelope(v_ego, model) -> CurveEnvelope | None:
+  """The curve limit's envelope along the model's path, None without a path"""
   rate = getattr(model, 'orientationRate', None)
   times, speeds, dists = np.array(model.velocity.t), np.array(model.velocity.x), np.array(model.position.x)
   if rate is None or not len(times) or not (len(rate.z) == len(speeds) == len(dists) == len(times)):
     return None
   near = (times <= CURVE_HORIZON) & (times > 0.)
   curvature = np.abs(np.array(rate.z)[near]) / np.maximum(speeds[near], 3.)
-  v_ok = np.sqrt(float(np.interp(v_ego, CURVE_LAT_BP, CURVE_LAT_V)) / np.maximum(curvature, 1e-4))
-  slow = v_ok < v_ego - CURVE_MARGIN
+  lat_max = float(np.interp(v_ego, CURVE_LAT_BP, CURVE_LAT_V))
+  return CurveEnvelope(lat_max, np.sqrt(lat_max / np.maximum(curvature, 1e-4)), dists[near], curvature,
+                       abs(float(rate.z[0])) / max(float(speeds[0]), 3.))
+
+
+def curve_accel(v_ego, model):
+  """m/s^2 to slow for the bends on the model's path, None for none"""
+  env = curve_envelope(v_ego, model)
+  if env is None:
+    return None
+  slow = env.v_ok < v_ego - CURVE_MARGIN
   if not slow.any():
     return None
-  need = (v_ok[slow] ** 2 - v_ego ** 2) / (2 * np.maximum(dists[near][slow], CURVE_MIN_DIST))
+  need = (env.v_ok[slow] ** 2 - v_ego ** 2) / (2 * np.maximum(env.dists[slow], CURVE_MIN_DIST))
   return max(float(np.min(need)), CURVE_FLOOR)
+
+
+def curve_exit_accel(v_ego, model):
+  """m/s^2 the envelope allows through and out of a bend: the least acceleration that reaches every point on the path at
+  its allowed speed, by the longitudinal share the sideways accel leaves at the tightest of the bend, under the car or
+  ahead (the g-g diagram's friction ellipse, Milliken & Milliken 1995: a_x/a_x,max = sqrt(1 - (a_y/a_y,max)^2)).
+  Under the envelope it is positive, at it 0, over it negative. None without a path. The speed profile along a fixed
+  path under a lateral-accel bound: Velenis & Tsiotras, J. Optim. Theory Appl. 2008; Lipp & Boyd, Optim. Eng. 2014"""
+  env = curve_envelope(v_ego, model)
+  if env is None:
+    return None
+  allow = float(np.min((env.v_ok ** 2 - v_ego ** 2) / (2 * np.maximum(env.dists, CURVE_MIN_DIST))))
+  if allow <= 0.:
+    return allow
+  lat_peak = max(env.curvature_now, float(np.max(env.curvature, initial=0.))) * v_ego ** 2
+  return allow * float(np.sqrt(max(1. - (lat_peak / env.lat_max) ** 2, 0.)))
 
 
 class CurveLimit:
