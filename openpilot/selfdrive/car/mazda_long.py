@@ -12,9 +12,10 @@ MAZDA_CRZ_CTRL = 540  # 0x21c
 TAKEOVER_HOLD_S = 2.0
 POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
 PENDING_TIMEOUT_S = 60.  # asked to take over: wait this long for stock cruise to be cancelled
-# RES while openpilot drives is the driver's hint to slow down: a glide, or pressed again this soon a stop; again
-# later calls it off, as do the gas and disengaging. A glide lasts SLOW_HINT_GLIDE_S, a stop until the car is nearly
-# stopped. Under SLOW_HINT_MIN_SPEED RES is left to resume from a stop
+# RES while openpilot drives is the driver's hint to slow down: a glide, or pressed again this soon a stop. Pressed
+# again later it restarts the glide (drive 30: the driver pressed again 6 s into a glide for more of it, and the
+# earlier rule called it off); the gas and disengaging call a hint off, and RES during a stop. A glide lasts
+# SLOW_HINT_GLIDE_S, a stop until the car is nearly stopped. Under SLOW_HINT_MIN_SPEED RES is left to resume from a stop
 SLOW_HINT_DOUBLE_S = 1.0
 SLOW_HINT_GLIDE_S = 10.
 SLOW_HINT_MIN_SPEED = 1.  # m/s
@@ -69,6 +70,7 @@ class MazdaLong:
     self._boot_ns = 0
     self._radar_owned_prev = False
     self.slow_hint = "none"  # as custom.StockAcc.SlowHint
+    self.hint_left = 0.  # s of the glide left, for the screen
     self._hint_ns = 0
     self._res_down = False
 
@@ -115,10 +117,14 @@ class MazdaLong:
        (self.slow_hint == "glide" and can_list[-1][0] - self._hint_ns > SLOW_HINT_GLIDE_S * 1e9):
       self.slow_hint = "none"
 
+    self.hint_left = max(SLOW_HINT_GLIDE_S - (can_list[-1][0] - self._hint_ns) / 1e9, 0.) if self.slow_hint == "glide" else 0.
+
   def _hint_pressed(self, nanos: int, driving: bool, v_ego: float) -> None:
     if self.slow_hint == "glide" and nanos - self._hint_ns < SLOW_HINT_DOUBLE_S * 1e9:
       self.slow_hint = "stop"
-    elif self.slow_hint != "none":
+    elif self.slow_hint == "glide":
+      self._hint_ns = nanos  # more of it: the glide restarts
+    elif self.slow_hint == "stop":
       self.slow_hint = "none"
     elif driving and v_ego > SLOW_HINT_MIN_SPEED:
       self.slow_hint, self._hint_ns = "glide", nanos
