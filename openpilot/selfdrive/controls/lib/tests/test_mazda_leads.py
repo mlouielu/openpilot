@@ -10,7 +10,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
   PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, curve_accel, curve_exit_accel, model_pull, \
-  stock_cruise_accel
+  stock_cruise_accel, CURVE_LAT_BP, CURVE_LAT_V
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -497,37 +497,40 @@ def plan(speeds, stop=False, lat=1.2, lat_now=0.):
 
 class TestBendFloor:
   V, V_SET, A_CRUISE = 8., 15., 1.0  # 18 mph in a corner, set 34: 1.2 sideways now is a bend the set speed couldn't hold
+  LAT = float(np.interp(V, CURVE_LAT_BP, CURVE_LAT_V))  # the envelope's sideways accel at this speed
   CORNER = [8., 7., 8., 11.]  # the plan does not slow: 7 m/s in 3 s, back up by 6
 
   def floor(self, a_model, model, lead_d=None, a_cruise=A_CRUISE, v_set=V_SET):
     return bend_floor(a_model, a_cruise, self.V, v_set, model, lead_d)
 
   def test_under_the_envelope_the_car_is_pulled_up_to_it(self):
-    m = plan(self.CORNER, lat_now=1.2)  # 1.2 sideways at 7 m/s ahead: a 41 m bend 22 m on, 9 m/s allowed at 2.0 sideways
+    m = plan(self.CORNER, lat_now=1.2)  # 1.2 sideways at 7 m/s ahead: a 41 m bend 22 m on, over 9 m/s allowed
     assert curve_accel(self.V, m) is None
     out = curve_exit_accel(self.V, m)
-    assert 0.2 < out < 0.4  # (9^2 - 8^2) / (2 * 22), by the share 1.57 of 2.0 sideways at the bend leaves
-    assert self.floor(-0.7, m) == pytest.approx(out)
+    assert out > 0.2
+    assert self.floor(-0.7, m) == pytest.approx(min(out, stock_cruise_accel(self.V, self.V_SET)))
 
   def test_at_the_envelope_the_speed_is_held(self):
-    m = plan([8., 7.99, 8., 8.], lat=2.0, lat_now=2.0)  # 2.0 sideways at 8 m/s: the bend allows the speed now
+    m = plan([8., 7.99, 8., 8.], lat=self.LAT, lat_now=self.LAT)  # the envelope's sideways at 8 m/s: the bend allows the speed now
     assert self.floor(-0.7, m) == pytest.approx(0., abs=0.01)
     assert self.floor(0.2, m) == 0.2  # the model asking more stands
 
   def test_over_the_envelope_the_floor_is_its_slowing(self):
-    m = plan([8., 7.99, 8., 8.], lat=3.0, lat_now=1.2)  # 3.0 sideways at 8 m/s 22 m on: 6.5 m/s allowed there
+    m = plan([8., 7.99, 8., 8.], lat=1.5 * self.LAT, lat_now=1.2)  # half again the envelope's sideways at 8 m/s 22 m on: 6.5 m/s allowed there
     out = curve_exit_accel(self.V, m)
-    assert -0.6 < out < -0.3
+    assert -0.6 < out < -0.2
     assert self.floor(-1.5, m) == pytest.approx(out)  # the model braking harder than the envelope: the envelope's
     assert self.floor(-0.3, m) == -0.3  # the model asking less stands
 
   def test_the_tightest_sideways_accel_leaves_less_for_the_pull(self):
-    gentle, firm = self.floor(-0.7, plan(self.CORNER, lat_now=1.2)), self.floor(-0.7, plan(self.CORNER, lat_now=1.9))
+    gentle = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=1.2), a_cruise=5.)  # a gentle bend ahead, 1.2 of 2.8 sideways now
+    firm = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=2.75), a_cruise=5.)  # nearly all of it sideways now: a fifth of the pull left
     assert 0. < firm < gentle
-    assert self.floor(-0.7, plan(self.CORNER, lat_now=2.0)) == pytest.approx(0., abs=0.01)  # all of it sideways: none
+    assert self.floor(-0.7, plan(self.CORNER, lat_now=self.LAT)) == pytest.approx(0., abs=0.01)  # all of it sideways: none
 
   def test_never_over_the_set_speed_or_the_stock_pull(self):
-    m = plan(self.CORNER, lat=0.6, lat_now=1.2)  # a 12.8 m/s bend ahead: the envelope allows 1.8
+    m = plan(self.CORNER, lat=0.6, lat_now=1.2)  # a gentle bend ahead: the envelope allows more than the stock pull
+    assert curve_exit_accel(self.V, m) > stock_cruise_accel(self.V, self.V_SET)
     assert self.floor(-0.7, m) == pytest.approx(stock_cruise_accel(self.V, self.V_SET))
     assert self.floor(-0.7, m, a_cruise=0.1) == pytest.approx(0.1)
 
@@ -544,5 +547,5 @@ class TestBendFloor:
     assert self.floor(-0.7, short) == -0.7
 
   def test_the_bend_fades_in(self):
-    faded = self.floor(-0.7, plan(self.CORNER, lat_now=0.4))  # the set speed would use 0.65 of the envelope here
+    faded = self.floor(-0.7, plan(self.CORNER, lat_now=0.6))  # the set speed would use three quarters of the envelope here
     assert -0.7 < faded < self.floor(-0.7, plan(self.CORNER, lat_now=1.2))
