@@ -715,7 +715,10 @@ class SetSpeedLowered:
 # The sideways accel allowed is the driver's: at the apex of 15-24 m corners entered from 25+ mph, 2.80 median, 2.55 to
 # 3.30 the quartiles (17 corners, drives 2-26); in 200-300 m highway curves at 50-60 mph 1.7-2.4 themselves and up to
 # 2.7 accepted from openpilot. Less at speed, as drivers tolerate (Reymond, Kemeny, Droulez & Berthoz, Human Factors
-# 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014)
+# 2001; Bosetti, Da Lio & Saroldi, Eur. Transp. Res. Rev. 2014). Those figures are at the car (orientationRate.z[0] / v);
+# the envelope reads the path ahead, whose curvature near drive 28's 24 m apex ran 1.2x that (the recorded cap within
+# 10 m of the apex inverts to 0.043-0.044 1/m against 0.036 under the car), so the driver's 2.8 at the car is about 3.4
+# on the path: 3.3 at low speed. One corner's evidence; the car's apex sideways is logged to check it
 # Standard, the cap is the even braking to the tightest point: the gentlest profile that makes the apex speed, and the
 # earliest, from the whole horizon (drive 28's 24 m corner: from 158 m before the apex, the driver from 106). With a plan
 # brake profile tapped on the screen (gentle, early, late) the bend is approached as that profile approaches a stop:
@@ -724,7 +727,7 @@ class SetSpeedLowered:
 # entered from 25-37 mph, drives 4-28): off the gas 106 m before the apex (86-130 the quartiles), peak -2.44 (-2.75 to
 # -2.26). A heuristic fitted to the driver, as the plan brake's profiles are, not a control law
 CURVE_HORIZON = 8.  # s
-CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [2.8, 2.6]  # m/s: m/s^2 sideways allowed
+CURVE_LAT_BP, CURVE_LAT_V = [10., 30.], [3.3, 2.6]  # m/s: m/s^2 sideways allowed, on the model's path
 CURVE_MIN_DIST = 10.  # m
 CURVE_MARGIN = 0.5  # m/s under the speed now before a bend counts
 CURVE_FLOOR = -1.5  # m/s^2, the even braking's
