@@ -1216,9 +1216,13 @@ class LeadStop:
 # Slow hint, the Mazda's. The driver sees what the model can't yet, a stop past its view, or a yellow light it would
 # drive through, and says so with RES (MazdaLong): a glide caps the request at PLAN_BRAKE_GLIDE_ACCEL; a stop brakes
 # from SLOW_HINT_STOP_START, building by SLOW_HINT_STOP_RAMP per s to PLAN_BRAKE_FLOOR, as the driver's own stops
-# build (0.6, 1.1, 1.3 over their thirds, drives 2-12); eased in and out like the plan brake
+# build (0.6, 1.1, 1.3 over their thirds, drives 2-12); eased in and out like the plan brake. For SLOW_HINT_PULL_HOLDOFF
+# after a glide there's no set-speed pull: the hint said slower than the model, the pull says faster (drive 30, a jam
+# resuming from a light: the model asked +0.2, the pull made it +0.6 for 8 s the moment the glide ended). The hold-off's
+# length, the glide's own, is a heuristic
 SLOW_HINT_STOP_START = 0.8  # m/s^2
 SLOW_HINT_STOP_RAMP = 0.2  # m/s^3
+SLOW_HINT_PULL_HOLDOFF = 10.  # s
 
 
 class SlowHint:
@@ -1227,6 +1231,15 @@ class SlowHint:
     self.cap = None
     self.hint = "none"
     self.t = 0.
+    self.since_glide = float('inf')
+
+  def pull_held_off(self, hint: str) -> bool:
+    """Once a cycle, before the pull: whether the set-speed pull is held off, during a glide and SLOW_HINT_PULL_HOLDOFF after"""
+    if hint == "glide":
+      self.since_glide = 0.
+    elif self.since_glide < SLOW_HINT_PULL_HOLDOFF:
+      self.since_glide += self.dt
+    return self.since_glide < SLOW_HINT_PULL_HOLDOFF
 
   def update(self, hint: str, a_now: float) -> float | None:
     """The cap on the request for the hint, as custom.StockAcc.SlowHint, None for none. a_now: the request it starts from"""

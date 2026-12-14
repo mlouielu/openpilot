@@ -210,6 +210,7 @@ class LongitudinalPlanner:
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     output_a_target_unpulled = output_a_target_e2e
+    unpulled = output_a_target_e2e  # what the request is held to after a glide hint: model-led, the floored request
     if self.set_speed_pull is not None:
       blended = self.mazda_blended.on()
       if blended != self.blended:  # switched: the one coming in starts from the model's request and builds up
@@ -223,6 +224,7 @@ class LongitudinalPlanner:
         if entry is not None:
           output_a_target_e2e = max(output_a_target_e2e, entry)
         output_a_target_e2e = bend_floor(output_a_target_e2e, a_cruise, v_ego, v_cruise, sm['modelV2'], lead_d, grade, catch_up)
+        unpulled = output_a_target_e2e
         output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'])
       elif blended:
         lead = sm['radarState'].leadOne
@@ -233,6 +235,8 @@ class LongitudinalPlanner:
         lead = sm['radarState'].leadOne
         output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
                                                          lead.dRel if lead.present else None, sm['modelV2'], grade, catch_up)
+      if self.slow_hint is not None and self.slow_hint.pull_held_off(str(sm['stockAcc'].slowHint)):
+        output_a_target_e2e = unpulled  # the driver asked for slower than the model: no pull for a while
     lead_stop = None
     if self.lead_stop is not None:  # a stopped lead driven up to with the plan brake's profile
       lead_stop = self.lead_stop.update(v_ego, radar.leadOne, sm['modelV2'], self.mazda_plan_brake.mode(), a_prev)

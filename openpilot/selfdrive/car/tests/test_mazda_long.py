@@ -73,12 +73,19 @@ class TestSlowHint:
     c.step(seconds=1.5)
     assert c.ml.slow_hint == "none"
 
-  def test_a_slow_second_press_calls_the_glide_off(self):
+  def test_a_slow_second_press_restarts_the_glide(self):
     c = driving()
     res(c)
-    c.step(seconds=SLOW_HINT_DOUBLE_S + 0.2)
+    c.step(seconds=SLOW_HINT_GLIDE_S - 2.)
+    assert 1.5 < c.ml.hint_left < 2.5
     res(c)
+    assert c.ml.slow_hint == "glide"
+    assert c.ml.hint_left > SLOW_HINT_GLIDE_S - 1.
+    c.step(seconds=SLOW_HINT_GLIDE_S - 1.)
+    assert c.ml.slow_hint == "glide"
+    c.step(seconds=1.5)
     assert c.ml.slow_hint == "none"
+    assert c.ml.hint_left == 0.
 
   def test_stop_ends_at_the_hold(self):
     c = driving()
