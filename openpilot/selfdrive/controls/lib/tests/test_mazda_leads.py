@@ -2,13 +2,14 @@ import itertools
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD
+  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, model_pull
 
 MPH = CV.MPH_TO_MS
 NO_LEAD = SimpleNamespace(present=False, dRel=0., vLead=0., aLeadK=0.)
@@ -382,3 +383,90 @@ class TestLeadAccelFilter:
     view = f.update(lead(50., 25., -3.), 25.)  # hard braking: at once
     assert lead_braking(view, 25.)
 
+
+
+class TestSafetyNet:
+  TF = 2.4
+
+  @staticmethod
+  def drive(net, a_mpc, v, ld, secs, mpc_lead=True):
+    out = a_mpc
+    for _ in range(round(secs / DT_MDL)):
+      out = net.update(a_mpc, mpc_lead, v, ld, TestSafetyNet.TF)
+    return out
+
+  def test_passes_without_a_lead_or_a_lead_solution(self):
+    net = SafetyNet()
+    assert net.update(-1.5, True, 25., NO_LEAD, self.TF) == -1.5
+    assert net.update(-1.5, False, 25., lead(90., 22.), self.TF) == -1.5  # the MPC's cruise or e2e solution
+    assert not net.limited
+
+  def test_full_in_the_safety_regime(self):
+    v = 28.
+    for ld in (lead(60., 20., -1.0), lead(60., 20.), lead(30., 28.), lead(50., 0.5)):  # braking; 7.5 s to collision; 1.07 s gap; stopped
+      net = SafetyNet()
+      assert self.drive(net, -2.0, v, ld, 2.) == -2.0
+      assert not net.limited
+    net = SafetyNet()
+    assert self.drive(net, -0.6, 3., lead(8., 3.), 2.) == -0.6  # a crawl 8 m behind: the MPC's
+
+  def test_inside_the_bar_the_room_is_half_a_second_of_road(self):
+    net = SafetyNet()
+    v, ld = 24., lead(60., 21.5)  # at the bar's gap (2.4 x 21.5 + 4 = 56 m), the camera reading the lead 2.5 m/s slow
+    out = self.drive(net, -1.5, v, ld, 3.)
+    assert out == pytest.approx(-1.3 * 6.25 / (2 * 12.), abs=0.02)  # -0.34 over 12 m, not -0.81 over 5
+
+  def test_a_new_lead_gets_the_mpc_for_a_second(self):
+    net = SafetyNet()
+    v, ld = 31., lead(90., 28.5)  # 2.5 m/s slower, 2.9 s ahead at 70 mph: 36 s to collision
+    assert self.drive(net, -0.75, v, ld, NET_NEW_LEAD - DT_MDL) == -0.75
+    assert self.drive(net, -0.75, v, ld, 1.) == NET_GLIDE  # then limited to a glide: matching its speed needs 0.23
+    assert net.limited
+
+  def test_limits_to_the_kinematic_need(self):
+    net = SafetyNet()
+    v, ld = 31., lead(130., 25.)  # 6 m/s slower, 130 m (22 s to collision): room to the bar's gap 66 m, 1.3 x 36 / 132 = 0.35
+    out = self.drive(net, -1.5, v, ld, 3.)
+    assert out == pytest.approx(-0.355, abs=0.02)
+    assert net.limited
+    assert self.drive(net, -0.3, v, ld, 0.5) == -0.3  # the MPC asking less passes
+    assert not net.limited
+
+  def test_follows_the_leads_own_deceleration(self):
+    net = SafetyNet()
+    v, ld = 20., lead(50., 19.8, -0.4)  # at the bar, closing slowly, the lead slowing at -0.4 (a jam's end, not braking)
+    assert self.drive(net, -1.5, v, ld, 10.) == pytest.approx(-0.4, abs=0.02)  # the lead's -0.4, not the glide's -0.3
+    net = SafetyNet()
+    self.drive(net, -1.5, v, lead(50., 19.8), 3.)
+    assert self.drive(net, -1.5, v, ld, 0.4) == NET_GLIDE  # a few frames of it: the camera's noise
+
+  def test_the_margin_grows_toward_the_gate(self):
+    net = SafetyNet()
+    v, ld = 31., lead(100., 25.)  # 16.7 s to collision: margin 2.2, room 36 m: 2.2 x 36 / 72 = 1.1
+    assert self.drive(net, -2.5, v, ld, 3.) == pytest.approx(-1.1, abs=0.05)
+    net = SafetyNet()
+    assert self.drive(net, -2.5, v, lead(66., 25.), 3.) == pytest.approx(-2.5)  # 11 s: 3.7 x 36 / (2 x 15.5), all of it
+
+  def test_eases_up_out_of_the_full_regime_and_drops_at_once(self):
+    net = SafetyNet()
+    v = 28.
+    self.drive(net, -1.5, v, lead(30., 28.), 2.)  # 1.07 s gap: full
+    out = net.update(-1.5, True, v, lead(90., 27.), self.TF)  # the gap opens (a lane change): limited, from -1.5 up
+    assert out == pytest.approx(-1.5 + NET_RATE_UP * DT_MDL)
+    assert self.drive(net, -1.5, v, lead(90., 27.), 3.) == NET_GLIDE  # eased up to the glide
+    net.closing.x = 6.  # the lead slows, 15 s to collision: the need grows to 2.65 x 36 / (2 x (90 - 22 x 2.4 - 4)) = 1.44, taken at once
+    assert net.update(-1.5, True, v, lead(90., 22.), self.TF) == pytest.approx(-2.65 * 36. / (2 * (90. - 22. * 2.4 - 4.)), abs=0.02)
+
+
+class TestModelPull:
+  def test_never_over_the_set_speed(self):
+    assert model_pull(0.8, 0.2, 10., 20.) == 0.2
+    assert model_pull(0.8, -0.5, 25., 20.) == -0.5
+
+  def test_nothing_while_the_model_slows(self):
+    assert model_pull(-0.2, 1.0, 10., 20.) == -0.2
+
+  def test_at_most_over_above_the_model(self):
+    assert model_pull(0.1, 1.0, 10., 20.) == pytest.approx(0.1 + MODEL_PULL_OVER)
+    assert model_pull(0.1, 1.0, 10., 20., lead_d=10.) == 0.1  # a lead 1 s ahead: the model follows it
+    assert model_pull(0.1, 1.0, 10., 20., lead_d=30.) == pytest.approx(0.1 + MODEL_PULL_OVER)  # 3 s ahead: the open road

@@ -270,6 +270,31 @@ class SetSpeedBlend(SetSpeedPull):
     return acc - (1. - self.w) * max(acc - output_a_target_e2e, 0.0)
 
 
+# Model-led, the Mazda's other arbitration (MazdaLongMode 1): the model drives, the MPC a safety net. Drives 5-22,
+# 3.9 engaged hours: alongside the driver the model's request was within 0.3 of their accel 59% of the time, the MPC's
+# 45%; its launch (+1.43 over the first 3 s, the driver +1.41) and its stops (a glide to ~50 m, then building, the
+# brake beginning where even braking needs 1.3 to 1.6, the driver's 1.1 to 1.45) were the driver's. 90 of the 234
+# interventions were the MPC braking for a lead that wasn't braking (-0.33 sent, the model -0.01, the driver -0.08),
+# 31 the set-speed pull overriding a hesitating model (+0.40 sent, the model +0.07, the driver -0.33), 14 the curve
+# limit; those the model would have avoided. Where it's softer the planner stays: under 5 s to collision the MPC
+# asked -1.56 to its -1.22, and it asked -1.2 where even braking to a light needed -1.85 (the plan brake covers it)
+# Model pull: the set speed lifts the model's request toward the stock MRCC's pull, but no more than MODEL_PULL_OVER
+# above what the model asks, nothing while the model slows, and fading out within a lead's gap (the model follows it)
+MODEL_PULL_OVER = 0.3  # m/s^2
+MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W = [1.5, 2.5], [0., 1.]  # s behind a lead: no pull / full
+
+
+def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, lead_d: float | None = None, grade: float = 0.,
+               catch_up: float = 0.) -> float:
+  """The model's request clipped to cruise (never over the set speed), lifted toward the stock pull as far as the model agrees"""
+  base = min(a_model, a_cruise)
+  if a_model < 0.:
+    return base
+  w = float(np.interp(lead_d / max(v_ego, 1.), MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W)) if lead_d is not None else 1.
+  pull = min(a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up), base + MODEL_PULL_OVER * w)
+  return max(base, pull)
+
+
 # Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes
 # the MPC brake at once, also when it's pulling away; the stock MRCC lets go of the gas or brakes gently. For a new
 # lead with time to spare, the MPC's braking starts at CUTIN_FLOOR and may grow by CUTIN_FLOOR_RATE per s; nearer
@@ -289,9 +314,11 @@ CUTIN_SAFE_GAP = [0.8, 1.2]  # s behind the lead: none / full softening (0.5-0.8
 
 
 class NewLead:
-  """Whether the lead is another car than the last one: none for longer than LEAD_GONE before, or CUTIN_JUMP nearer"""
-  def __init__(self, dt=DT_MDL):
+  """Whether the lead is another car than the last one: none for longer than LEAD_GONE before, or CUTIN_JUMP nearer
+  (and frac of the distance)"""
+  def __init__(self, dt=DT_MDL, frac=CUTIN_JUMP_FRAC):
     self.dt = dt
+    self.frac = frac
     self.reset()
 
   def reset(self):
@@ -304,7 +331,7 @@ class NewLead:
       if self.gone > LEAD_GONE:
         self.last_d = None
       return False
-    new = self.last_d is None or self.last_d - d > max(CUTIN_JUMP, CUTIN_JUMP_FRAC * self.last_d)
+    new = self.last_d is None or self.last_d - d > max(CUTIN_JUMP, self.frac * self.last_d)
     self.last_d, self.gone = d, 0.
     return new
 
@@ -371,6 +398,81 @@ def lead_pulling_away(lead, v_ego) -> bool:
   with the raw ones under it"""
   return bool(lead.present and v_ego < LEAD_AWAY_SPEED and lead.aLeadK > LEAD_AWAY_ACCEL and
               lead._lead.vLead > lead.vLead) if isinstance(lead, LeadView) else False
+
+
+# Safety net, model-led: how much of the MPC's braking for a lead passes. All of it while the lead brakes
+# (lead_braking), within NET_TTC to collision, NET_GAP or NET_NEAR behind it, a stopped or crawling car within
+# NET_STOPPED_D, or a new lead's first NET_NEW_LEAD (the model reads a cut-in about a second late); the MPC's cruise
+# and e2e solutions pass as they are. Otherwise its braking is limited to the kinematic match to the bar's gap,
+# the lead's own deceleration + margin x closing^2 / (2 x room), room at least NET_MIN_ROOM_T of road (inside the bar
+# the camera's lead speed, not the gap, drives the MPC), and no more than a glide at NET_GLIDE while closing under
+# NET_SLOW_CLOSING (a jam's end slowing at -0.35 is followed at -0.35; a glide alone let the gap erode until the
+# gate opened and the MPC's -1.7 came through all at once). The margin is NET_MARGIN
+# beyond NET_TTC_FAR to collision and grows to NET_MARGIN_NEAR at NET_TTC, so the MPC comes through by degrees as a
+# jam's end nears rather than all at once at the gate. Drives 5-22: 118 highway over-brakes (20 s+ to collision,
+# median -0.63 for 4 s, 4.9 mph lost, 1.1 mph under the lead at the end) needed -0.39; no cut-in in 4.1 h had under
+# 8 s to collision, the two late brakes had 10-11. The floor eases up at NET_RATE_UP when the full regime ends, and
+# drops at once when the need grows
+NET_TTC, NET_TTC_FAR = 10., 20.  # s
+NET_GAP = 1.2  # s
+NET_NEAR = 10.  # m
+NET_STOPPED_V, NET_STOPPED_D = 2., 60.  # m/s, m
+NET_NEW_LEAD = 1.0  # s
+NET_NEW_LEAD_FRAC = 0.3  # of the distance, the jump that is another car (a cut-in at the bar halves it; the camera's noise
+                         # at twice the fitted level made a 15 % jump once a minute and gave the MPC a full second)
+NET_MARGIN, NET_MARGIN_NEAR = 1.3, 4.
+NET_MIN_ROOM, NET_MIN_ROOM_T = 5., 0.5  # m, s
+NET_STOP_DISTANCE = 4.  # m
+NET_CLOSING_TAU = 1.0  # s
+NET_LEAD_ACCEL_TAU = 2.0  # s: the camera's lead acceleration swings +-0.3 from second to second; a jam's end holds -0.35
+NET_SLOW_CLOSING = 0.5  # m/s
+NET_GLIDE = -0.3  # m/s^2
+NET_RATE_UP = 1.0  # m/s^3
+
+
+class SafetyNet:
+  def __init__(self, dt=DT_MDL):
+    self.dt = dt
+    self.closing = FirstOrderFilter(0., NET_CLOSING_TAU, dt)
+    self.a_lead = FirstOrderFilter(0., NET_LEAD_ACCEL_TAU, dt)
+    self.new_lead = NewLead(dt, NET_NEW_LEAD_FRAC)
+    self.reset()
+
+  def reset(self):
+    self.closing.x = 0.
+    self.a_lead.x = 0.
+    self.new_lead.reset()
+    self.new_time = float('inf')
+    self.floor = None  # the least braking allowed while limiting, None in the full regime or without a lead
+    self.limited = False  # the floor held the MPC back last cycle
+
+  def update(self, a_mpc, mpc_lead, v_ego, lead, t_follow):
+    """The MPC's request, its braking for a lead limited outside the safety regime"""
+    d = lead.dRel if lead.present else None
+    if self.new_lead.update(d):
+      self.closing.x = v_ego - lead.vLead
+      self.a_lead.x = 0.
+      self.new_time = 0.
+    elif d is not None:
+      self.closing.update(v_ego - lead.vLead)
+      self.a_lead.update(lead.aLeadK)
+      self.new_time += self.dt
+    if d is None or not mpc_lead:
+      self.floor, self.limited = None, False
+      return a_mpc
+    c = max(self.closing.x, 0.)  # filtered: the camera's lead speed jumps (a lead really braking is lead_braking's)
+    ttc = d / c if c > 0.1 else float('inf')
+    if (lead_braking(lead, v_ego) or ttc < NET_TTC or d < max(NET_GAP * v_ego, NET_NEAR) or
+        (lead.vLead < NET_STOPPED_V and d < NET_STOPPED_D) or self.new_time < NET_NEW_LEAD):
+      self.floor, self.limited = a_mpc, False  # the limit, when it comes, eases up from here
+      return a_mpc
+    room = max(d - (t_follow * lead.vLead + NET_STOP_DISTANCE), NET_MIN_ROOM, NET_MIN_ROOM_T * v_ego)
+    margin = float(np.interp(ttc, [NET_TTC, NET_TTC_FAR], [NET_MARGIN_NEAR, NET_MARGIN]))
+    need = c ** 2 / (2 * room) if c > NET_SLOW_CLOSING else 0.
+    target = min(NET_GLIDE, min(self.a_lead.x, 0.) - margin * need)
+    self.floor = target if self.floor is None else min(target, self.floor + NET_RATE_UP * self.dt)
+    self.limited = a_mpc < self.floor
+    return max(a_mpc, self.floor)
 
 
 # Lead speed filter, the Mazda's. The camera's estimate of a lead's speed jumps about +-1.5 m/s from second to second,
@@ -994,12 +1096,13 @@ def final_stop_accel(v_ego: float, model_accel: float, model) -> float | None:
 
 
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
-                        glided_accel: float, caps: tuple[str, ...] = ("closing",)) -> str:
-  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, then caps"""
+                        glided_accel: float, caps: tuple[str, ...] = ("closing",), net_limited: bool = False) -> str:
+  """custom.LongitudinalSource.Source of the planner's pick. chosen: 0 the MPC, 1 cruise, 2 the model, then caps.
+  net_limited: model-led, the safety net held the MPC's braking back"""
   if chosen >= 3:
     return caps[chosen - 3]
   if chosen == 0:
-    return "lead" if mpc_lead else "cruise"
+    return "net" if net_limited else "lead" if mpc_lead else "cruise"
   if chosen == 1:
     return "glide" if glided_accel > cruise_accel + 1e-4 else "cruise"
   return "pull" if abs(pulled_accel - model_accel) > 1e-4 else "model"  # the set-speed pull or blend moved it
