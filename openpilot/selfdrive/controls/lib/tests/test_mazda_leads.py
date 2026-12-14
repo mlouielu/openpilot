@@ -8,8 +8,8 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
-  LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_entry_floor, bend_floor, curve_accel, curve_exit_accel, \
+  LeadSpeedFilter, LeadApproach, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD, \
+  MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_entry_floor, bend_floor, curve_accel, curve_exit_accel, \
   model_pull, \
   stock_cruise_accel, CURVE_LAT_BP, CURVE_LAT_V
 
@@ -333,46 +333,73 @@ def model_stop(at: float):
 NO_STOP = SimpleNamespace(velocity=SimpleNamespace(x=[5., 5.]), position=SimpleNamespace(x=[0., 50.]))
 
 
-class TestLeadStop:
-  def drive(self, ls, v, d, seconds=4., mode=PLAN_BRAKE_GENTLE, model=NO_STOP, v_lead=0.):
+class TestLeadApproach:
+  def drive(self, la, v, d, seconds=4., mode=PLAN_BRAKE_GENTLE, model=NO_STOP, v_lead=0., a_lead=0., t_follow=2.2):
     out = None
     for _ in range(round(seconds / DT_MDL)):
-      out = ls.update(v, lead(d, v_lead), model, mode, out if out is not None else 0.)
+      out = la.update(v, lead(d, v_lead, a_lead), model, mode, out if out is not None else 0., t_follow)
     return out
 
-  def test_glides_far_from_a_stopped_car(self):
-    assert self.drive(LeadStop(), 10., LEAD_STOP_GAP + 80.) == PLAN_BRAKE_GLIDE_ACCEL  # 0.6 even: gliding
+  def test_holds_far_from_a_stopped_car(self):
+    assert self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 80.) == 0.  # 0.65 even: held, no braking yet
 
   def test_brakes_evenly_up_to_it(self):
-    assert abs(self.drive(LeadStop(), 10., LEAD_STOP_GAP + 43.) + 1.25) < 0.01  # 1.25 even (3 m ramping in), past gentle's 1.1
+    assert abs(self.drive(LeadApproach(), 10., LEAD_STOP_GAP + 43.) + 1.25) < 0.01  # 1.25 even (3 m ramping in), past 1.1
 
-  def test_only_with_a_profile(self):
-    for mode in (0, PLAN_BRAKE_STANDARD):
-      assert self.drive(LeadStop(), 10., 50., mode=mode) is None
+  def test_only_with_the_plan_brake_on(self):
+    assert self.drive(LeadApproach(), 10., 50., mode=0) is None
+    assert self.drive(LeadApproach(), 10., 50., mode=PLAN_BRAKE_STANDARD) is not None
 
-  def test_moving_lead_is_the_mpcs(self):
-    assert self.drive(LeadStop(), 10., 50., v_lead=5.) is None
+  def test_a_lead_at_our_speed_is_the_mpcs(self):
+    assert self.drive(LeadApproach(), 10., 50., v_lead=10.) is None
+    assert self.drive(LeadApproach(), 10., 50., v_lead=9.8) is None  # within LEAD_APPROACH_CLOSING
 
-  def test_hands_back_for_good(self):
-    ls = LeadStop()
-    self.drive(ls, 10., LEAD_STOP_GAP + 40.)
-    assert self.drive(ls, 13., LEAD_STOP_GAP + 37., seconds=0.1) is None  # 2.3 even: too late for it
-    assert self.drive(ls, 10., LEAD_STOP_GAP + 40.) is None  # not back for this car
-    ls = LeadStop()
-    self.drive(ls, 2.5, LEAD_STOP_GAP + 3.)
-    assert self.drive(ls, 2.5, LEAD_STOP_GAP + 1., seconds=1.) == -LEAD_STOP_HANDBACK  # at a crawl it brakes on, up to it
+  def test_a_slower_lead_is_held_up_to_then_braked_to_its_gap(self):
+    la = LeadApproach()
+    assert self.drive(la, 10., 50., v_lead=5.) == 0.  # 5 m/s closing, the match point 15.5 m behind it: 0.4 even
+    assert abs(self.drive(la, 10., 25., v_lead=5.) + 1.92) < 0.05  # 25 / 2 / 6.5
+
+  def test_a_braking_lead_brings_the_braking_on(self):
+    assert self.drive(LeadApproach(), 20., 60., v_lead=18.) == 0.  # 2 m/s closing over 9.9 m: 0.2 even, held
+    out = self.drive(LeadApproach(), 20., 60., v_lead=18., a_lead=-1.5)  # it brakes: 1.2 of that past the deadband, and the 0.2
+    assert abs(out + 1.4) < 0.05
+
+  def test_the_leads_noise_isnt_a_need(self):
+    la = LeadApproach()
+    out = 0.
+    for k in range(round(4. / DT_MDL)):
+      out = la.update(10., lead(LEAD_STOP_GAP + 80., 0., 1.5 if k % 2 else -1.5), NO_STOP, PLAN_BRAKE_GENTLE, out if out is not None else 0., 2.2)
+    assert out == 0.
+
+  def test_hands_back_and_comes_back(self):
+    la = LeadApproach()
+    self.drive(la, 10., LEAD_STOP_GAP + 40.)
+    assert self.drive(la, 13., LEAD_STOP_GAP + 37., seconds=0.1) is None  # 2.5 even: too late for it, the MPC's at once
+    assert self.drive(la, 10., LEAD_STOP_GAP + 35.) is None  # 1.56 even: still the MPC's
+    assert self.drive(la, 10., LEAD_STOP_GAP + 60.) == 0.  # 0.9 even: this layer's again
+    la = LeadApproach()
+    self.drive(la, 2.5, LEAD_STOP_GAP + 3.)
+    assert self.drive(la, 2.5, LEAD_STOP_GAP + 1., seconds=1.) == -LEAD_STOP_HANDBACK  # at a crawl it brakes on, up to it
 
   def test_holds_through_a_dropout(self):
-    ls = LeadStop()
-    out = self.drive(ls, 10., LEAD_STOP_GAP + 40.)
-    assert ls.update(10., NO_LEAD, NO_STOP, PLAN_BRAKE_GENTLE, out) == out
+    la = LeadApproach()
+    out = self.drive(la, 10., LEAD_STOP_GAP + 40.)
+    assert la.update(10., NO_LEAD, NO_STOP, PLAN_BRAKE_GENTLE, out, 2.2) == out
+
+  def test_eases_out(self):
+    la = LeadApproach()
+    out = self.drive(la, 10., LEAD_STOP_GAP + 43.)
+    assert out < -1.
+    out = self.drive(la, 10., 50., v_lead=10., seconds=1.)  # the car ahead drove off: released, eased up
+    assert -1. < out < 0.
+    assert self.drive(la, 10., 50., v_lead=10., seconds=3.) is None
 
   def test_the_model_stopping_short_keeps_its_braking(self):
-    ls = LeadStop()
-    self.drive(ls, 10., 50., model=model_stop(20.))
-    assert ls.model_short
-    self.drive(ls, 10., 50., model=model_stop(44.))
-    assert not ls.model_short
+    la = LeadApproach()
+    self.drive(la, 10., 50., model=model_stop(20.))
+    assert la.model_short
+    self.drive(la, 10., 50., model=model_stop(44.))
+    assert not la.model_short
 
 
 class TestLeadAccelFilter:
