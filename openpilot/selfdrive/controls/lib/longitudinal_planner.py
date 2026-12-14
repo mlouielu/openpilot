@@ -8,9 +8,9 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
-  ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadStop, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  PLAN_BRAKE_SHADOW, PlanBrake, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, longitudinal_source, \
-  path_lat_accel, plan_implied_accel
+  ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadApproach, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, \
+  SetSpeedBlend, PLAN_BRAKE_SHADOW, PlanBrake, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, lead_braking, \
+  longitudinal_source, path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -59,7 +59,7 @@ class LongitudinalPlanner:
     self.closing_glide = ClosingGlide() if mazda_long else None
     self.curve_limit = CurveLimit() if mazda_long else None  # and slows early for a bend ahead, e.g. an exit ramp
     self.plan_brake = PlanBrake() if mazda_long else None  # and, switched on the screen, for a stop the model's plan shows
-    self.lead_stop = LeadStop() if mazda_long else None  # and up to a stopped car, likewise
+    self.lead_approach = LeadApproach() if mazda_long else None  # and up to a car ahead, as stock does
     self.mazda_plan_brake = MazdaPlanBrake(CP, Params())
     self.final_stop = mazda_long  # and brakes on through the last of a stop instead of creeping to the hold
     self.slow_hint = SlowHint() if mazda_long else None  # and glides or stops when the driver hints at it with RES
@@ -118,7 +118,7 @@ class LongitudinalPlanner:
         self.closing_glide.reset()
         self.curve_limit.reset()
         self.plan_brake.reset()
-        self.lead_stop.reset()
+        self.lead_approach.reset()
       if self.smoother is not None:
         self.smoother.reset(self.output_a_target)
         self.catch_up.reset()
@@ -208,13 +208,16 @@ class LongitudinalPlanner:
         lead = sm['radarState'].leadOne
         output_a_target_e2e = self.set_speed_pull.update(output_a_target_e2e, a_cruise, v_ego, v_cruise,
                                                          lead.dRel if lead.present else None, sm['modelV2'], grade, catch_up)
-    lead_stop = None
-    if self.lead_stop is not None:  # a stopped lead driven up to with the plan brake's profile
-      lead_stop = self.lead_stop.update(v_ego, radar.leadOne, sm['modelV2'], self.mazda_plan_brake.mode(), a_prev)
-      if lead_stop is not None:
-        output_a_target_mpc = max(output_a_target_mpc, lead_stop)
-        if not self.lead_stop.model_short:
-          output_a_target_e2e = max(output_a_target_e2e, lead_stop)
+    lead_cap = lead_cap_model = None  # the lead approach's: held, then braked evenly, as stock does
+    if self.lead_approach is not None:
+      lead_cap = self.lead_approach.update(v_ego, radar.leadOne, sm['modelV2'], self.mazda_plan_brake.mode(), a_prev, t_follow_now)
+      if lead_cap is not None:
+        output_a_target_mpc = max(output_a_target_mpc, lead_cap)
+        if self.lead_approach.model_short:  # the model's plan stops before the car: its braking is for that
+          lead_cap_model = None
+        else:
+          output_a_target_e2e = max(output_a_target_e2e, lead_cap)
+          lead_cap_model = lead_cap
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
@@ -230,8 +233,8 @@ class LongitudinalPlanner:
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.lead0, False))
         caps.append("lead")
-    if lead_stop is not None:
-      candidates.append((lead_stop, LongitudinalPlanSource.lead0, False))
+    if lead_cap is not None:
+      candidates.append((lead_cap, LongitudinalPlanSource.lead0, False))
       caps.append("plan")
     if self.curve_limit is not None:
       cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev, self.mazda_plan_brake.mode())
@@ -243,8 +246,8 @@ class LongitudinalPlanner:
       if mode != self.plan_brake_log[0]:  # switched: it eases in from the request now, not from the log's cap
         self.plan_brake.reset()
       cap = self.plan_brake.update(v_ego, sm['modelV2'], a_prev, mode or PLAN_BRAKE_SHADOW)
-      if mode and cap is not None:
-        candidates.append((cap, LongitudinalPlanSource.e2e, False))
+      if mode and cap is not None:  # up to a car, no lower than the approach's
+        candidates.append((cap if lead_cap_model is None else max(cap, lead_cap_model), LongitudinalPlanSource.e2e, False))
         caps.append("plan")
       implied = plan_implied_accel(v_ego, sm['modelV2'])
       self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
