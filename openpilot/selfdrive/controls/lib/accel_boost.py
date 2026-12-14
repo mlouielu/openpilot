@@ -347,8 +347,18 @@ def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, l
 # half. Not on a straight: the envelope there is the stock pull, and the model's braking for a light would be lifted
 # to it. And only while the model's own plan agrees, the pull's band on what it implies 6-10 s on (MODEL_PULL_PLAN_BP):
 # the corner's request was -0.4 to -0.9 with its plan 15-20 mph 6 s on; a plan slowing is braking for something real
+# Into the bend the floor above waits for the bend, and the model brakes for it harder than the envelope needs: drive
+# 28's 24 m corner, its plan wanted 13.7 mph at the apex (its request -0.85 to -1.09 from 62 m before it) where the
+# envelope allowed 18-20, the car got 17. While the plan's braking is explained by the bend alone (its lowest speed in
+# the bend, not before it, and at least BEND_ENTRY_PLAN_FRAC of what the envelope allows there; no lead, no stop) the
+# request is held up to the curve limit's own cap, and so is the plan brake's: the envelope bounds the request from both
+# sides, the speed profile along a fixed path under a lateral bound (Velenis & Tsiotras 2008; Lipp & Boyd 2014), on the
+# cap's glide-then-brake profile when one is on. The 0.6 and the 20 m are heuristics: that corner's plan was 76% of the
+# envelope's lowest speed; a queue crawling in a bend would be 35%
 BEND_FLOOR_SET_W = [0.5, 1.0]  # of the envelope's sideways accel at the set speed
 BEND_FLOOR_GAP = 2.5  # s: a lead nearer than this is the MPC's and the model's to follow
+BEND_ENTRY_BEFORE = 20.  # m: the plan's lowest speed this far before the bend's first slow point is still the bend's
+BEND_ENTRY_PLAN_FRAC = 0.6  # of the envelope's lowest allowed speed: a plan slowing further is for something else
 
 
 def bend_floor(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, model, lead_d: float | None,
@@ -367,6 +377,25 @@ def bend_floor(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, m
   out = curve_exit_accel(v_ego, model)
   floor = min(out, a_cruise, stock_cruise_accel(v_ego, v_cruise, grade, catch_up)) if out > 0. else out
   return max(a_model, a_model + w * (floor - a_model))
+
+
+def bend_entry_floor(v_ego: float, model, curve_cap: float | None, lead_d: float | None) -> float | None:
+  """Into a bend, the curve limit's cap as a floor on the model's request too, while the plan's braking is explained by
+  the bend alone: no lead within BEND_FLOOR_GAP, no stop, the plan's lowest speed in the bend (not before it) and at
+  least BEND_ENTRY_PLAN_FRAC of what the envelope allows there. None otherwise"""
+  if curve_cap is None or (lead_d is not None and lead_d < BEND_FLOOR_GAP * v_ego) or plan_stops(model):
+    return None
+  env = curve_envelope(v_ego, model)
+  low = plan_low_point(model)
+  if env is None or low is None:
+    return None
+  slow = env.v_ok < v_ego - CURVE_MARGIN
+  if not slow.any():
+    return None
+  v_low, d_low = low
+  if d_low < float(env.dists[slow].min()) - BEND_ENTRY_BEFORE or v_low < BEND_ENTRY_PLAN_FRAC * float(env.v_ok.min()):
+    return None
+  return curve_cap
 
 
 # Cut-in softening, the Mazda's. A car that cuts in (or that a lane change puts ahead) inside the bar's distance makes

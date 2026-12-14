@@ -9,7 +9,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_RATE_DOWN, CUTIN_FLOOR, CUTIN_FLOOR_RATE, LEAD_AWAY_SPEED, \
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadStop, OutputSmoother, LEAD_STOP_GAP, LEAD_STOP_HANDBACK, PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, \
-  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_floor, curve_accel, curve_exit_accel, model_pull, \
+  PLAN_BRAKE_STANDARD, MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_entry_floor, bend_floor, curve_accel, curve_exit_accel, \
+  model_pull, \
   stock_cruise_accel, CURVE_LAT_BP, CURVE_LAT_V
 
 MPH = CV.MPH_TO_MS
@@ -484,12 +485,14 @@ class TestModelPull:
     assert model_pull(0.1, 1.0, 10., 20., lead=lead(60., 6.)) == pytest.approx(0.1 + MODEL_PULL_OVER * 0.5)  # 15 s: half
 
 
-def plan(speeds, stop=False, lat=1.2, lat_now=0.):
-  """a modelV2 whose plan runs through these speeds at 0, 3, 6 and 10 s, lat m/s^2 sideways at its slowest, lat_now at the car"""
+def plan(speeds, stop=False, lat=1.2, lat_now=0., lat_t=None):
+  """a modelV2 whose plan runs through these speeds at 0, 3, 6 and 10 s, lat m/s^2 sideways at its slowest (or at lat_t s),
+  lat_now at the car"""
   t = list(np.linspace(0., 10., 33))
   x = np.interp(t, [0., 3., 6., 10.], speeds)
   pos = list(np.cumsum(x * (t[1] - t[0])))
-  rate = [lat / max(min(x), 0.1) if k == int(np.argmin(x)) else 0. for k in range(len(t))]
+  at = int(np.argmin(x)) if lat_t is None else int(np.argmin(np.abs(np.array(t) - lat_t)))
+  rate = [lat / max(x[at], 0.1) if k == at else 0. for k in range(len(t))]
   rate[0] = lat_now / max(x[0], 0.1)
   return SimpleNamespace(velocity=SimpleNamespace(t=t, x=list(x)), position=SimpleNamespace(x=pos), orientationRate=SimpleNamespace(z=rate, t=t),
                          action=SimpleNamespace(shouldStop=stop))
@@ -502,6 +505,22 @@ class TestBendFloor:
 
   def floor(self, a_model, model, lead_d=None, a_cruise=A_CRUISE, v_set=V_SET):
     return bend_floor(a_model, a_cruise, self.V, v_set, model, lead_d)
+
+  def test_into_a_bend_the_cap_is_the_floor_while_the_plan_brakes_for_it(self):
+    v = 12.
+    lat = float(np.interp(v, CURVE_LAT_BP, CURVE_LAT_V))
+    m = plan([12., 9., 7., 7.], lat=lat)  # the plan slows to 7 m/s for a bend 55 m on that allows just that
+    cap = curve_accel(v, m)
+    assert cap is not None and -1.0 < cap < -0.6
+    assert bend_entry_floor(v, m, cap, None) == cap
+    assert bend_entry_floor(v, m, None, None) is None  # no bend the cap slows for
+    assert bend_entry_floor(v, m, cap, 20.) is None  # a lead near: the model's and the MPC's
+    assert bend_entry_floor(v, plan([12., 9., 7., 7.], lat=lat, stop=True), cap, None) is None
+    assert bend_entry_floor(v, plan([12., 6., 1., 0.], lat=lat, lat_t=3.), cap, None) is None  # a stop in the bend
+    before = plan([12., 7., 7., 7.], lat=lat, lat_t=8.)  # slowing to 7 m/s 28 m on, the bend only 60 m on: braking for something before it
+    assert bend_entry_floor(v, before, curve_accel(v, before), None) is None
+    queue = plan([12., 4., 3., 3.], lat=1.0)  # down to 3 m/s where the bend allows 5.4: a queue crawling in it, not the bend
+    assert bend_entry_floor(v, queue, curve_accel(v, queue), None) is None
 
   def test_under_the_envelope_the_car_is_pulled_up_to_it(self):
     m = plan(self.CORNER, lat_now=1.2)  # 1.2 sideways at 7 m/s ahead: a 41 m bend 22 m on, over 9 m/s allowed
@@ -523,8 +542,8 @@ class TestBendFloor:
     assert self.floor(-0.3, m) == -0.3  # the model asking less stands
 
   def test_the_tightest_sideways_accel_leaves_less_for_the_pull(self):
-    gentle = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=1.2), a_cruise=5.)  # a gentle bend ahead, 1.2 of 2.8 sideways now
-    firm = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=0.95 * self.LAT), a_cruise=5.)  # nearly all of it sideways now: a third of the pull left
+    gentle = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=1.2), a_cruise=5., v_set=30.)  # a gentle bend ahead, 1.2 of 3.3 sideways now
+    firm = self.floor(-0.7, plan(self.CORNER, lat=0.6, lat_now=0.98 * self.LAT), a_cruise=5., v_set=30.)  # nearly all of it sideways now: a fifth left
     assert 0. < firm < gentle
     assert self.floor(-0.7, plan(self.CORNER, lat_now=self.LAT)) == pytest.approx(0., abs=0.01)  # all of it sideways: none
 

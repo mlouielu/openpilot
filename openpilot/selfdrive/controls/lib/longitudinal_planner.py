@@ -9,7 +9,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadSmoothing, LeadStop, LeadSpeedFilter, OutputSmoother, RadarView, SetSpeedBlend, \
-  PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, bend_floor, \
+  PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, bend_entry_floor, bend_floor, \
   lead_braking, longitudinal_source, model_pull, path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -188,6 +188,8 @@ class LongitudinalPlanner:
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    curve_cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev, self.mazda_plan_brake.mode()) if self.curve_limit is not None else None
+    entry = None  # model-led, the curve cap as a floor into a bend
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     a_cruise_unglided = self.a_cruise
@@ -214,9 +216,12 @@ class LongitudinalPlanner:
         self.blended = blended
         self.set_speed_pull.reset()
         self.set_speed_blend.reset()
-      if model_led:  # the model's request, no lower than the curve envelope in a bend, under the set speed, lifted toward the stock pull as far as it agrees
+      if model_led:  # the model's request, no lower than the curve envelope into and in a bend, under the set speed, lifted toward the stock pull as it agrees
         lead = sm['radarState'].leadOne
         lead_d = lead.dRel if lead.present else None
+        entry = bend_entry_floor(v_ego, sm['modelV2'], curve_cap, lead_d)
+        if entry is not None:
+          output_a_target_e2e = max(output_a_target_e2e, entry)
         output_a_target_e2e = bend_floor(output_a_target_e2e, a_cruise, v_ego, v_cruise, sm['modelV2'], lead_d, grade, catch_up)
         output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'])
       elif blended:
@@ -253,18 +258,16 @@ class LongitudinalPlanner:
     if lead_stop is not None:
       candidates.append((lead_stop, LongitudinalPlanSource.lead0, False))
       caps.append("plan")
-    if self.curve_limit is not None:
-      cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev, self.mazda_plan_brake.mode())
-      if cap is not None:
-        candidates.append((cap, LongitudinalPlanSource.e2e, False))
-        caps.append("curve")
+    if curve_cap is not None:
+      candidates.append((curve_cap, LongitudinalPlanSource.e2e, False))
+      caps.append("curve")
     if self.plan_brake is not None:
       mode = self.mazda_plan_brake.mode()
       if mode != self.plan_brake_log[0]:  # switched: it eases in from the request now, not from the log's cap
         self.plan_brake.reset()
       cap = self.plan_brake.update(v_ego, sm['modelV2'], a_prev, mode or PLAN_BRAKE_SHADOW)
       if mode and cap is not None:
-        candidates.append((cap, LongitudinalPlanSource.e2e, False))
+        candidates.append((cap if entry is None else max(cap, entry), LongitudinalPlanSource.e2e, False))  # into a bend, the plan's braking is the bend's
         caps.append("plan")
       implied = plan_implied_accel(v_ego, sm['modelV2'])
       self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
