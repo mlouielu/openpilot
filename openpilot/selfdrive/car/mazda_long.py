@@ -193,6 +193,32 @@ class MazdaBlended:
     return self._on
 
 
+LONG_MODE_STACK, LONG_MODE_MODEL = 0, 1
+
+
+class MazdaLongMode:
+  """MazdaLongMode, the on-screen switch of how the Mazda's acceleration is arbitrated: 0 the stack (the MPC, cruise
+  and the model, the lowest wins, with the pull or blend and the noise layers), 1 model-led (the model drives, the
+  MPC a safety net). 0 off the Mazda"""
+  MODES = 2
+
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._mode = LONG_MODE_STACK
+    self._read_t = float('-inf')
+
+  def mode(self) -> int:
+    if not self.enabled:
+      return LONG_MODE_STACK
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      mode = self._params.get("MazdaLongMode", return_default=True)
+      self._mode = mode if mode in range(self.MODES) else LONG_MODE_STACK
+    return self._mode
+
+
 class MazdaPlanBrake:
   """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, 3 early, 4 late (gentle's
   profiles), for the planner. 0 off the Mazda"""

@@ -10,10 +10,9 @@ from openpilot.system.ui.widgets import Widget
 
 
 # debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
-# what set the acceleration, after the way it's planned: "pull" (the set-speed pull) or "blend" (blended). Tapping it
-# switches the two (MazdaLongBlended). Under it the plan brake's mode, tapped through off, early, gentle, late and
-# standard
-# (MazdaPlanBrake)
+# what set the acceleration, after the way it's planned: "pull" (the set-speed pull), "blend" (blended) or "model"
+# (model-led, the MPC a safety net). Tapping it cycles the three (MazdaLongBlended, MazdaLongMode). Under it the plan
+# brake's mode, tapped through off, early, gentle, late and standard (MazdaPlanBrake)
 SOURCE_COLORS = {
   'model': (255, 255, 255),
   'pull': (51, 204, 102),  # the set speed lifted the model's request
@@ -25,7 +24,9 @@ SOURCE_COLORS = {
   'plan': (255, 90, 90),  # braking for a stop or slowdown the model's plan shows ahead
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
+  'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
 }
+LONG_MODE_MODEL = 1  # MazdaLongMode: 0 the stack (pull or blend), 1 model-led
 PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std', 'plan early', 'plan late')  # by MazdaPlanBrake
 PLAN_BRAKE_CYCLE = (0, 3, 1, 4, 2)  # tapped through: off, gentle's profiles from early to late, standard
 PLAN_BRAKE_MODES = len(PLAN_BRAKE_NAMES)
@@ -46,7 +47,7 @@ def _hit(r: rl.Rectangle | None, pos, pad_y: float) -> bool:
 
 
 def long_source_tapped(pos) -> bool:
-  """A tap on the source label switches the set-speed pull and blended, on the plan brake's steps its mode"""
+  """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):
     mode = ui_state.sm["longitudinalSource"].planBrakeMode
@@ -55,7 +56,14 @@ def long_source_tapped(pos) -> bool:
     return True
   if not _hit(_source_rect, pos, SOURCE_TAP_PAD if _plan_rect is None else pad_y):
     return False
-  ui_state.params.put_bool("MazdaLongBlended", not ui_state.sm["longitudinalSource"].blended)
+  long_source = ui_state.sm["longitudinalSource"]
+  if long_source.longMode == LONG_MODE_MODEL:  # model -> pull
+    ui_state.params.put("MazdaLongMode", 0)
+    ui_state.params.put_bool("MazdaLongBlended", False)
+  elif long_source.blended:  # blend -> model
+    ui_state.params.put("MazdaLongMode", LONG_MODE_MODEL)
+  else:  # pull -> blend
+    ui_state.params.put_bool("MazdaLongBlended", True)
   return True
 
 
@@ -69,7 +77,8 @@ def draw_long_source(rect: rl.Rectangle) -> None:
     return
   long_source = ui_state.sm['longitudinalSource']
   source = str(long_source.source)
-  text = f"{'blend' if long_source.blended else 'pull'} · {source}"
+  way = 'model' if long_source.longMode == LONG_MODE_MODEL else 'blend' if long_source.blended else 'pull'
+  text = f"{way} · {source}"
   font = gui_app.font(FontWeight.SEMI_BOLD)
   size = measure_text_cached(font, text, SOURCE_FONT_SIZE)
   x = rect.x + rect.width - SOURCE_RIGHT - size.x

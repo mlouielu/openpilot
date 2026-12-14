@@ -61,6 +61,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
   planBrakeAccel @8 :Float32;  # its cap at that mode (off: at standard, not applied), NaN for none
   planImpliedAccel @9 :Float32;  # the braking the model's plan implies over 6 or 10 s, NaN without a plan
   pathLatAccel @10 :Float32;  # the most sideways accel on the model's path: a planned slowdown for a bend or not
+  longMode @11 :UInt8;  # how it's arbitrated: 0 the stack (pull or blend), 1 model-led (the model drives, the MPC a safety net)
 
   enum Source {
     model @0;
@@ -73,6 +74,7 @@ struct LongitudinalSource @0x80ae746ee2596b11 {
     plan @7;  # the plan brake's cap, for a stop or slowdown the model's plan shows ahead
     stop @8;  # the final stop's cap, braking on through the last of a stop to the hold
     hint @9;  # the driver's slow hint, a glide or a stop asked for with RES
+    net @10;  # model-led: the safety net, the MPC's braking for a lead limited to the kinematic need
   }
 }
 
