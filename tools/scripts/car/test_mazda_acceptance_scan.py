@@ -4,16 +4,19 @@ import unittest
 from types import SimpleNamespace
 
 from tools.scripts.car.mazda_acceptance_scan import (
-  bursts,
+  DIP_ACCEL,
+  GAP_ACCEL,
+  HOLD_FRAMES,
   classify,
   collect,
   crz_info_inverted_sum,
   decode_crz_events,
   decode_crz_info,
   local_rlogs,
+  marked_runs,
   moto_be,
-  pair,
   read_route,
+  verdict,
 )
 
 MS = 1_000_000
@@ -46,6 +49,11 @@ def event(kind, t, address, dat, bus=0):
   return SimpleNamespace(which=lambda k=kind: k, logMonoTime=t * MS, **{kind: [frame]})
 
 
+def sent_frames(spec, t0=0):
+  """(counter, accel, good_checksum) per 50 Hz frame -> decoded (t, info) rows, as collect() returns them"""
+  return [((t0 + 20 * i) * MS, decode_crz_info(crz_info_bytes(c, a, good_checksum=ok))) for i, (c, a, ok) in enumerate(spec)]
+
+
 class TestDecode(unittest.TestCase):
   def test_moto_be_reproduces_known_accel_cmd_slice(self):
     # the probe's confirmed vector: CRZ_INFO 01ffe21826800857 decodes ACCEL_CMD 0.1884765625 m/s^2
@@ -56,7 +64,7 @@ class TestDecode(unittest.TestCase):
 
   def test_crz_info_round_trip(self):
     for counter in (0, 5, 15):
-      for accel in (-0.8, -0.1, 0.0, 1.5):
+      for accel in (-0.8, -0.3, 0.0, 1.5):
         info = decode_crz_info(crz_info_bytes(counter, accel))
         self.assertEqual(info["counter"], counter)
         self.assertAlmostEqual(info["accel"], round(accel, 4), places=2)
@@ -64,55 +72,15 @@ class TestDecode(unittest.TestCase):
         self.assertTrue(info["chk_ok"])
 
   def test_bad_checksum_is_flagged(self):
-    self.assertFalse(decode_crz_info(crz_info_bytes(3, -0.2, good_checksum=False))["chk_ok"])
+    self.assertFalse(decode_crz_info(crz_info_bytes(3, DIP_ACCEL, good_checksum=False))["chk_ok"])
 
   def test_crz_events_accel_request_round_trip(self):
     for a in (-0.3, 0.0, 0.5, -0.8):
       self.assertAlmostEqual(decode_crz_events(crz_events_bytes(a))["accel_request"], a, places=2)
 
-
-class TestScoring(unittest.TestCase):
-  def test_pair_takes_the_next_echo(self):
-    sent = [(100 * MS, {"accel": -0.2}), (200 * MS, {"accel": -0.3})]
-    echoes = [(90 * MS, {"accel_request": 0.0}), (115 * MS, {"accel_request": -0.2}), (210 * MS, {"accel_request": -0.3})]
-    paired = pair(sent, echoes)
-    self.assertEqual(paired[0][2]["accel_request"], -0.2)  # the 115 ms echo, not the earlier 90 ms
-    self.assertEqual(paired[1][2]["accel_request"], -0.3)
-
-  def test_pair_none_when_echo_too_far(self):
-    sent = [(100 * MS, {"accel": -0.2})]
-    echoes = [(500 * MS, {"accel_request": -0.2})]
-    self.assertIsNone(pair(sent, echoes)[0][2])
-
-  def test_bursts_split_on_the_gap_accel(self):
-    def row(accel):
-      return (0, {"accel": accel, "counter": 0, "chk_ok": True}, None)
-    rows = [row(0.0), row(-0.1), row(-0.2), row(0.0), row(0.0), row(-0.3), row(-0.4)]
-    self.assertEqual([2, 2], [len(g) for g in bursts(rows)])
-
-  def test_bursts_ignore_ordinary_braking(self):
-    def row(accel):
-      return (0, {"accel": accel, "counter": 0, "chk_ok": True}, None)
-    # a long run of off-grid braking that is not preceded by an exact-zero gap: not the probe, so no burst
-    rows = [row(-0.23), row(-0.41), row(-0.67), row(-0.88), row(-1.1), row(-0.52)]
-    self.assertEqual([], bursts(rows))
-    # even an on-grid run that is not gap-preceded is rejected
-    self.assertEqual([], bursts([row(-0.5)] + [row(-0.1), row(-0.2), row(-0.3)]))
-    # a gap then a clean on-grid staircase is the one burst, capped at the longest test
-    staircase = [row(-0.1 * (i + 1)) for i in range(8)]
-    self.assertEqual([8], [len(g) for g in bursts([row(0.0)] + staircase + [row(0.0)])])
-
-  def test_classify_maps_the_proposed_sequence(self):
-    self.assertEqual("counter_reappear", classify([0, 1, 2, 1, 3], False))
-    self.assertEqual("counter_repeat", classify([0, 0], False))
-    self.assertEqual("counter_window", classify([0, 1, 2, 3, 1], False))
-    self.assertEqual("checksum", classify([0, 1, 2, 3, 4], True))
-    self.assertEqual("monotonic5", classify([0, 1, 2, 3, 4], False))
-    self.assertEqual("waveform", classify([0, 1, 2, 3, 4, 5, 6, 7], False))
-
   def test_collect_reads_sends_from_sendcan_and_echo_from_can(self):
     msgs = [
-      event("sendcan", 10, 0x21B, crz_info_bytes(3, -0.2)),
+      event("sendcan", 10, 0x21B, crz_info_bytes(3, DIP_ACCEL)),
       event("can", 12, 0x21F, crz_events_bytes(-0.2)),
       event("can", 13, 0x21B, crz_info_bytes(9, -0.9), bus=2),  # bus 2, ignored
     ]
@@ -120,6 +88,79 @@ class TestScoring(unittest.TestCase):
     self.assertEqual(1, len(sent))
     self.assertEqual(3, sent[0][1]["counter"])
     self.assertEqual(1, len(echoes))
+
+
+class TestMarkedRuns(unittest.TestCase):
+  def test_finds_a_gap_preceded_run_of_identical_dip_copies(self):
+    gap = [(c, GAP_ACCEL, True) for c in (5, 6, 7)]
+    marked = [(7, DIP_ACCEL, True)] * HOLD_FRAMES  # reappear-like: same counter, four copies
+    after = [(8, GAP_ACCEL, True)]
+    runs = marked_runs(sent_frames(gap + marked + after))
+    self.assertEqual(1, len(runs))
+    prev, run = runs[0]
+    self.assertEqual(7, prev[1]["counter"])
+    self.assertEqual(HOLD_FRAMES, len(run))
+    self.assertTrue(all(r[1]["counter"] == 7 for r in run))
+
+  def test_ignores_ordinary_braking_with_changing_counters(self):
+    # openpilot's own braking at -0.3 never repeats a counter, even right after a 0.0 frame
+    spec = [(0, GAP_ACCEL, True)] + [(c, DIP_ACCEL, True) for c in range(1, 9)]
+    self.assertEqual([], marked_runs(sent_frames(spec)))
+
+  def test_ignores_a_dip_run_not_preceded_by_a_gap(self):
+    spec = [(2, -0.5, True)] + [(3, DIP_ACCEL, True)] * HOLD_FRAMES
+    self.assertEqual([], marked_runs(sent_frames(spec)))
+
+  def test_ignores_a_run_longer_than_the_probe_holds(self):
+    spec = [(2, GAP_ACCEL, True)] + [(3, DIP_ACCEL, True)] * (HOLD_FRAMES + 2)
+    self.assertEqual([], marked_runs(sent_frames(spec)))
+
+
+class TestClassify(unittest.TestCase):
+  def test_all_six_tests_by_delta(self):
+    prev = 10
+    self.assertEqual(("control", 1), classify(prev, 11, True))
+    self.assertEqual(("checksum", 1), classify(prev, 11, False))
+    self.assertEqual(("reappear", 15), classify(prev, 9, True))
+    self.assertEqual(("repeat", 0), classify(prev, 10, True))
+    self.assertEqual(("window", 14), classify(prev, 8, True))
+    self.assertEqual(("skip", 2), classify(prev, 12, True))
+
+  def test_wraps_and_unknowns(self):
+    self.assertEqual(("control", 1), classify(15, 0, True))
+    self.assertEqual(("reappear", 15), classify(0, 15, True))
+    self.assertEqual(("unknown", 5), classify(0, 5, True))
+    self.assertEqual(("unknown", 15), classify(0, 15, False))  # a bad checksum outside the checksum test
+
+
+class TestVerdict(unittest.TestCase):
+  def echoes(self, values, t0=0, step=20):
+    return [((t0 + step * i) * MS, {"accel_request": v}) for i, v in enumerate(values)]
+
+  def test_accepted_on_a_dip(self):
+    # baseline 0.0 at the run's start (t=40 ms), then the rate-limited dip to -0.25 and back
+    e = self.echoes([0.0, 0.0, 0.0, 0.0, -0.08, -0.08, -0.16, -0.16, -0.25, -0.25, -0.17, -0.09, 0.0])
+    v, base, low = verdict(40 * MS, e)
+    self.assertEqual("ACCEPTED", v)
+    self.assertAlmostEqual(0.0, base)
+    self.assertAlmostEqual(-0.25, low)
+
+  def test_rejected_when_flat(self):
+    e = self.echoes([0.001] * 20)
+    self.assertEqual("rejected", verdict(40 * MS, e)[0])
+
+  def test_a_small_wiggle_is_not_a_dip(self):
+    e = self.echoes([0.0, 0.0, 0.0, -0.04, -0.06, -0.03, 0.0, 0.0])
+    self.assertEqual("rejected", verdict(40 * MS, e)[0])
+
+  def test_no_echo_without_samples(self):
+    self.assertEqual("no echo", verdict(40 * MS, [])[0])
+    self.assertEqual("no echo", verdict(40 * MS, self.echoes([0.0], t0=1000))[0])  # nothing before the run
+    self.assertEqual("no echo", verdict(40 * MS, self.echoes([0.0], t0=0))[0])     # nothing after it
+
+  def test_ignores_samples_past_the_window(self):
+    e = self.echoes([0.0, 0.0, 0.0] + [0.0] * 13 + [-0.4])  # the drop lands ~300 ms after the start
+    self.assertEqual("rejected", verdict(40 * MS, e)[0])
 
 
 class TestLocalRlogs(unittest.TestCase):

@@ -272,6 +272,12 @@ class Car:
       sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
       sa_send.stockAcc.acceptanceProbe = bool(getattr(self.CI.CC, "acceptance_injecting", False))
       sa_send.stockAcc.acceptanceProbeArmed = self.mazda_acceptance.on()
+      acceptance = getattr(self.CI.CC, "acceptance", None)
+      verdict = acceptance.last_verdict if acceptance is not None else None
+      if verdict is not None:
+        sa_send.stockAcc.acceptanceVerdictCount = acceptance.verdict_count
+        sa_send.stockAcc.acceptanceVerdictAccepted = verdict.accepted
+        sa_send.stockAcc.acceptanceVerdictTest = verdict.test_index + 1
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

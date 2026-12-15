@@ -110,12 +110,21 @@ def draw_long_source(rect: rl.Rectangle) -> None:
 
 
 ACCEPTANCE_FONT_SIZE = 32
+ACCEPTANCE_TESTS = ('control', 'checksum', 'reappear', 'repeat', 'window', 'skip')  # opendbc acceptance_probe.TESTS order
+VERDICT_BLINK_S = 0.6    # how long a new verdict blinks
+VERDICT_BLINK_HZ = 12.   # flashes per second while it does
+VERDICT_DOT_R = 12
+VERDICT_GREEN = (60, 220, 90)
+VERDICT_RED = (255, 60, 60)
+_verdict_seen = 0              # the verdict count last drawn
+_verdict_t = float('-inf')     # when it changed
 
 
 def draw_acceptance_status(rect: rl.Rectangle) -> None:
   """Developer: a top-center banner whenever the acceptance probe switch is on, drawn regardless of who owns the
   radar, so you can tell armed from injecting even while stock ACC is holding the stop (the probe can't run then,
-  since it needs openpilot to own the radar)"""
+  since it needs openpilot to own the radar). Beside it, a light for each judged frame under test"""
+  global _verdict_seen, _verdict_t
   stock_acc = ui_state.sm['stockAcc']
   if not (ui_state.started and stock_acc.acceptanceProbeArmed):
     return
@@ -130,6 +139,31 @@ def draw_acceptance_status(rect: rl.Rectangle) -> None:
   rl.draw_rectangle_rounded(box, 0.4, 8, rl.Color(0, 0, 0, 190))
   r, g, b = SOURCE_COLORS['acceptance'] if injecting else (210, 210, 130)
   rl.draw_text_ex(font, text, rl.Vector2(x, y), ACCEPTANCE_FONT_SIZE, 0, rl.Color(r, g, b, 255))
+
+  # the latest judged frame: flashes green (the PCM accepted it) or red (rejected) as the verdict arrives, then stays
+  # as a dim dot, with its test beside it, since a red on checksum or repeat is an answer, not a fault. control must
+  # be green, or the read itself is broken
+  count = stock_acc.acceptanceVerdictCount
+  test = stock_acc.acceptanceVerdictTest
+  if count == 0 or test == 0:
+    return
+  now = rl.get_time()
+  if count != _verdict_seen:
+    _verdict_seen, _verdict_t = count, now
+  age = now - _verdict_t
+  if age < VERDICT_BLINK_S:
+    alpha = 1.0 if int(age * VERDICT_BLINK_HZ * 2) % 2 == 0 else 0.15
+  else:
+    alpha = 0.45
+  r, g, b = VERDICT_GREEN if stock_acc.acceptanceVerdictAccepted else VERDICT_RED
+  color = rl.Color(r, g, b, round(255 * alpha))
+  cx = box.x + box.width + pad + VERDICT_DOT_R
+  cy = box.y + box.height / 2
+  rl.draw_circle(int(cx), int(cy), VERDICT_DOT_R, color)
+  label = ACCEPTANCE_TESTS[test - 1] if test <= len(ACCEPTANCE_TESTS) else '?'
+  label_font = gui_app.font(FontWeight.MEDIUM)
+  label_size = measure_text_cached(label_font, label, PLAN_FONT_SIZE)
+  rl.draw_text_ex(label_font, label, rl.Vector2(cx + VERDICT_DOT_R + 8, cy - label_size.y / 2), PLAN_FONT_SIZE, 0, color)
 
 
 def _draw_stacked_label(font, text: str, rect: rl.Rectangle, above: rl.Rectangle, color, alpha: float) -> rl.Rectangle:

@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Score an acceptance-probe route offline (acceptance_probe.py).
+"""Score an acceptance-probe route offline (opendbc acceptance_probe.py).
 
-While the probe runs, openpilot owns the radar and sends test CRZ_INFO (0x21B) frames on bus 0 with deliberate
-counters, a distinct braking-staircase ACCEL_CMD per frame, and (in the checksum test) a wrong checksum. The PCM
-reports what it accepted in CRZ_EVENTS (0x21F): ACCEL_REQUEST, the accel forwarded to the DSC, follows the ACCEL_CMD
-of the accepted frame one 50 Hz cycle later. This pairs each sent frame with the next CRZ_EVENTS and reports whether
-the echo took our value, grouped into the probe's bursts.
+While the probe runs, openpilot owns the radar and holds the car stopped. Every probe CRZ_INFO (0x21B) frame on bus 0
+sends GAP_ACCEL (0.0) except the frame under test, which sends DIP_ACCEL (-0.3) as HOLD_FRAMES identical copies (same
+counter, payload and checksum validity). What the frame under test carries is set by the test: a counter one ahead
+(the positive control), a wrong checksum, a reappearing lower counter, a repeat, a reappearance three back, or a skip.
+
+The PCM reports what it acts on in CRZ_EVENTS (0x21F) ACCEL_REQUEST, the accel it forwards to the DSC. At a stop that
+is rate-limited (~0.08 m/s^2 per 20 ms, ~4 m/s^3) and updates every other 50 Hz row, so no per-frame value ever
+matches row for row. An accepted marked frame drives the PCM's target to -0.3 for ~80 ms and ACCEL_REQUEST dips
+~0.24-0.3 below its 0.0 baseline; a rejected one leaves the PCM state unchanged, its identical copies are rejected
+too, and ACCEL_REQUEST stays flat. So each marked run is judged by that dip. CRZ_EVENTS.ACCEL_CMD is only a coarse copy
+of ACCEL_REQUEST (~1/128 m/s^2 per bit), not an independent echo, and is printed for reference only.
+
+Logs from the earlier staircase design (a distinct -0.1 rung per frame) are not scoreable by this version.
 
 The injected frames carry bad counters and checksums on purpose, which opendbc's CANParser would drop, so this
-decodes the raw bytes directly instead. Input is a raw CAN dump (one line "<nanos> <kind> <addr> <bus> <src> <hex>",
-as tools/lib dumps) or, with --route, a logreader route or a local route path.
+decodes the raw bytes directly. Input is a raw CAN dump (one line "<nanos> <kind> <addr> <bus> <src> <hex>", as
+tools/lib dumps) or, with --route, a logreader route or a local route path.
 
   python3 mazda_acceptance_scan.py drive.txt
   python3 mazda_acceptance_scan.py --route "<route>|<seg>"
@@ -23,18 +31,19 @@ import sys
 
 CRZ_INFO = 0x21B
 CRZ_EVENTS = 0x21F
-GAP_ACCEL = 0.0          # acceptance_probe.GAP_ACCEL; bursts are the negative-accel frames away from it
-BURST_THRESH = 0.05      # m/s^2 below GAP_ACCEL to count as a burst frame
-MATCH_TOL = 0.05         # m/s^2 for the echo to count as taking our value
-ECHO_WINDOW_NS = 60_000_000  # look this far ahead for the PCM's echo of a sent frame
 
-# offset tuples from acceptance_probe.TESTS (keep in sync); the checksum burst shares the monotonic 5-shape
-PATTERNS = {
-  (0, 1, 2, 3, 4, 5, 6, 7): "waveform",
-  (0, 1, 2, 1, 3): "counter_reappear",
-  (0, 0): "counter_repeat",
-  (0, 1, 2, 3, 1): "counter_window",
-}
+# keep in sync with opendbc acceptance_probe.py
+GAP_ACCEL = 0.0    # m/s^2, every probe frame but the one under test
+DIP_ACCEL = -0.3   # m/s^2, the frame under test: a gentle braking dip
+HOLD_FRAMES = 4    # identical copies of the frame under test
+GAP_FRAMES = 25    # clean monotonic frames before each test
+# test name by (marked counter - counter of the frame right before the marked run) % 16; checksum shares 1
+TESTS = ("control", "checksum", "reappear", "repeat", "window", "skip")
+DELTA_TESTS = {1: "control", 15: "reappear", 0: "repeat", 14: "window", 2: "skip"}
+
+ACCEL_TOL = 0.02          # m/s^2 a decoded frame may stray from GAP_ACCEL / DIP_ACCEL (packing is 1/1024 m/s^2)
+DIP_THRESH = 0.1          # m/s^2 ACCEL_REQUEST must drop below its baseline to count as accepted
+VERDICT_WINDOW_NS = 250_000_000  # look this long after the marked run starts (~12 CRZ_EVENTS samples)
 
 
 def moto_be(dat: bytes, start_bit: int, length: int) -> int:
@@ -72,7 +81,7 @@ def decode_crz_info(dat: bytes) -> dict:
 def decode_crz_events(dat: bytes) -> dict:
   return {
     "accel_request": round(moto_be(dat, 32, 13) * 0.0009768009768 - 4.0, 4),
-    "accel_cmd": signed(moto_be(dat, 46, 8), 8),
+    "accel_cmd": signed(moto_be(dat, 46, 8), 8),  # a coarse copy of accel_request, not an echo of our command
     "accel_cmd_low_res": signed(moto_be(dat, 29, 8), 8),
     "ctr": dat[6] & 0x0F,
   }
@@ -133,79 +142,111 @@ def collect(frames):
   return (sent_tx or sent_rx), echoes
 
 
-def pair(sent, echoes):
-  """For each sent CRZ_INFO, the first CRZ_EVENTS after it within the window."""
-  out, j = [], 0
-  for t, info in sent:
-    while j < len(echoes) and echoes[j][0] <= t:
+def _is(accel: float, target: float) -> bool:
+  return abs(accel - target) < ACCEL_TOL
+
+
+def marked_runs(sent):
+  """The probe's frames under test: maximal runs of >= 2 consecutive DIP_ACCEL frames with one counter, right after a
+  GAP_ACCEL frame. Ordinary openpilot frames never repeat a counter, so its braking is never mistaken for one.
+  Returns (prev, run) pairs, prev being the (t, info) of the frame just before the run."""
+  out, i, n = [], 0, len(sent)
+  while i < n:
+    info = sent[i][1]
+    if not (i > 0 and _is(info["accel"], DIP_ACCEL) and _is(sent[i - 1][1]["accel"], GAP_ACCEL)):
+      i += 1
+      continue
+    j = i
+    while j < n and _is(sent[j][1]["accel"], DIP_ACCEL) and sent[j][1]["counter"] == info["counter"]:
       j += 1
-    echo = echoes[j][1] if j < len(echoes) and echoes[j][0] - t <= ECHO_WINDOW_NS else None
-    out.append((t, info, echo))
+    if 2 <= j - i <= HOLD_FRAMES + 1:
+      out.append((sent[i - 1], sent[i:j]))
+    i = j
   return out
 
 
-RUNG_GRID = 0.1   # acceptance_probe.ACCEL_RUNG: the staircase step; every burst frame lands on this grid
-GRID_TOL = 0.02   # m/s^2 a burst frame may stray from the grid (packing is 1/1024 m/s^2)
-GAP_TOL = 0.02    # m/s^2 within which a frame counts as the GAP_ACCEL (0) that flanks every burst
-MAX_BURST = 8     # the longest test (waveform); a longer on-grid run is not the probe
+def classify(prev_counter: int, marked_counter: int, chk_ok: bool) -> tuple[str, int]:
+  delta = (marked_counter - prev_counter) % 16
+  if delta == 1 and not chk_ok:
+    return "checksum", delta
+  if not chk_ok:
+    return "unknown", delta
+  return DELTA_TESTS.get(delta, "unknown"), delta
 
 
-def _on_grid(accel: float) -> bool:
-  """A probe burst frame: a negative staircase rung, close to a multiple of RUNG_GRID."""
-  return accel < -BURST_THRESH and abs(round(accel / RUNG_GRID) * RUNG_GRID - accel) < GRID_TOL
-
-
-def bursts(paired):
-  # The probe flanks every burst with a 1 s gap of GAP_ACCEL (0) and steps the accel on RUNG_GRID, so a burst is a
-  # short run of on-grid negative frames right after a gap frame. That is what tells the probe's frames apart from
-  # openpilot's ordinary braking, whose accels are not on the grid and are not preceded by an exact-zero gap. Without
-  # this, a drive's normal braking frames group into long runs that match no test and read as "unknown".
-  groups, i, n = [], 0, len(paired)
-  while i < n:
-    prev_gap = i > 0 and abs(paired[i - 1][1]["accel"]) < GAP_TOL  # an explicit gap frame must precede a burst
-    if prev_gap and _on_grid(paired[i][1]["accel"]):
-      run = []
-      while i < n and _on_grid(paired[i][1]["accel"]) and len(run) < MAX_BURST:
-        run.append(paired[i])
-        i += 1
-      groups.append(run)
+def verdict(start_ns: int, echoes) -> tuple[str, float | None, float | None]:
+  """ACCEPTED if ACCEL_REQUEST dips DIP_THRESH below its value at the run's start within the window, else rejected."""
+  baseline = None
+  window = []
+  for t, e in echoes:
+    if t <= start_ns:
+      baseline = e["accel_request"]
+    elif t <= start_ns + VERDICT_WINDOW_NS:
+      window.append(e["accel_request"])
     else:
-      i += 1
-  return groups
+      break
+  if baseline is None or not window:
+    return "no echo", baseline, None
+  low = min(window)
+  return ("ACCEPTED" if low <= baseline - DIP_THRESH else "rejected"), baseline, low
 
 
-def classify(offsets, any_bad_chk):
-  key = tuple(offsets)
-  if key == (0, 1, 2, 3, 4):
-    return "checksum" if any_bad_chk else "monotonic5"
-  return PATTERNS.get(key, "unknown")
+INTERPRETATION = {
+  "control": ("must be ACCEPTED every time: the read works",
+              "REJECTED: the read itself is failing, trust nothing below"),
+  "checksum": ("ACCEPTED: the PCM does not check the CRZ_INFO checksum",
+               "rejected: the checksum is gated, so ours (accepted on control) is right"),
+  "reappear": ("ACCEPTED: a stale lower counter gets back in, so jumping ahead does not outrun the radar",
+               "rejected: a lower counter after a higher one is dropped"),
+  "repeat": ("ACCEPTED: an exact repeat of the last counter is taken",
+             "rejected: exact repeats of the last accepted counter are dropped"),
+  "window": ("ACCEPTED: the PCM remembers only the last counter or two",
+             "rejected: the PCM remembers at least four counters back"),
+  "skip": ("ACCEPTED: no strict +1 increment is required",
+           "rejected: the PCM requires each counter to be +1"),
+}
 
 
-def report(groups):
-  print(f"\n{len(groups)} bursts\n")
-  tally = {}
-  for g in groups:
-    base = g[0][1]["counter"]
-    offsets = [(info["counter"] - base) % 16 for _t, info, _e in g]
-    any_bad = any(not info["chk_ok"] for _t, info, _e in g)
-    name = classify(offsets, any_bad)
-    accepted = sum(1 for _t, info, e in g if e is not None and abs(e["accel_request"] - info["accel"]) <= MATCH_TOL)
-    tally.setdefault(name, [0, 0])
-    tally[name][0] += accepted
-    tally[name][1] += len(g)
-    print(f"== {name}  base k={base}  offsets={offsets}")
-    print(f"   {'off':>4} {'sent_a':>8} {'chk':>4} {'echo_req':>9} {'cmd':>5} {'match':>6}")
-    for (_t, info, e), off in zip(g, offsets, strict=True):
-      if e is None:
-        print(f"   {off:>4} {info['accel']:>8.3f} {'ok' if info['chk_ok'] else 'BAD':>4} {'--':>9} {'--':>5} {'no echo':>6}")
-        continue
-      match = abs(e["accel_request"] - info["accel"]) <= MATCH_TOL
-      print(f"   {off:>4} {info['accel']:>8.3f} {'ok' if info['chk_ok'] else 'BAD':>4} "
-            f"{e['accel_request']:>9.3f} {e['accel_cmd']:>5d} {'YES' if match else 'no':>6}")
-    print()
-  print("accepted / frames, by test:")
-  for name, (acc, tot) in sorted(tally.items()):
-    print(f"  {name:<18} {acc:>4} / {tot:<4}")
+def report(runs, echoes) -> None:
+  print(f"\n{len(runs)} marked frames\n")
+  print(f"  {'test':<9} {'delta':>5} {'chk':>4} {'base':>7} {'min':>7}  verdict")
+  tally = {name: [0, 0] for name in (*TESTS, "unknown")}
+  for prev, run in runs:
+    t0, info = run[0]
+    name, delta = classify(prev[1]["counter"], info["counter"], info["chk_ok"])
+    v, base, low = verdict(t0, echoes)
+    if v != "no echo":
+      tally[name][1] += 1
+      tally[name][0] += v == "ACCEPTED"
+    base_s = f"{base:7.3f}" if base is not None else "     --"
+    low_s = f"{low:7.3f}" if low is not None else "     --"
+    print(f"  {name:<9} {delta:>5} {'ok' if info['chk_ok'] else 'BAD':>4} {base_s} {low_s}  {v}")
+
+  print("\naccepted / judged, by test:")
+  for name in (*TESTS, "unknown"):
+    acc, tot = tally[name]
+    if tot or name != "unknown":
+      print(f"  {name:<9} {acc:>4} / {tot:<4}")
+
+  acc, tot = tally["control"]
+  print()
+  if tot == 0:
+    print("WARNING: no positive-control frame was judged; the read is unverified and no test below can be trusted.")
+  elif acc < tot:
+    print(f"WARNING: the positive control was accepted only {acc} of {tot} times. The read is unreliable, so the other "
+          "tests cannot be trusted (a flat dip there may mean the read missed it, not that the PCM rejected it).")
+  else:
+    print("Positive control accepted every time: the read works.")
+
+  print("\nwhat it means:")
+  for name in TESTS:
+    acc, tot = tally[name]
+    if not tot:
+      continue
+    yes, no = INTERPRETATION[name]
+    state = "mixed" if 0 < acc < tot else ("yes" if acc == tot else "no")
+    text = yes if state == "yes" else no if state == "no" else f"mixed ({acc}/{tot} accepted): {yes}; but not always"
+    print(f"  {name:<9} {text}")
 
 
 def main():
@@ -226,7 +267,9 @@ def main():
   if not sent:
     print("no CRZ_INFO on bus 0 (did the probe run while owned?)")
     return 1
-  report(bursts(pair(sent, echoes)))
+  sent.sort(key=lambda x: x[0])
+  echoes.sort(key=lambda x: x[0])
+  report(marked_runs(sent), echoes)
   return 0
 
 
