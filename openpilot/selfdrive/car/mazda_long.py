@@ -13,9 +13,10 @@ TAKEOVER_HOLD_S = 2.0
 POLICE_HOLD_S = 1.5  # policerecd's long press of distance-, which must not also take a bar away
 PENDING_TIMEOUT_S = 60.  # asked to take over: wait this long for stock cruise to be cancelled
 # RES while openpilot drives is the driver's hint to slow down: a glide, or pressed again this soon a stop. Pressed
-# again later it restarts the glide (drive 30: the driver pressed again 6 s into a glide for more of it, and the
-# earlier rule called it off); the gas and disengaging call a hint off, and RES during a stop. A glide lasts
-# SLOW_HINT_GLIDE_S, a stop until the car is nearly stopped. Under SLOW_HINT_MIN_SPEED RES is left to resume from a stop
+# again later it calls the glide off (drive 31: 40 presses during glides at highway speed and no way out of one but
+# the gas; a restart, drive 30's wish for more of it, is a press after that), as it does a stop; the gas and
+# disengaging call a hint off too. A glide lasts SLOW_HINT_GLIDE_S, a stop until the car is nearly stopped. Under
+# SLOW_HINT_MIN_SPEED RES is left to resume from a stop
 SLOW_HINT_DOUBLE_S = 1.0
 SLOW_HINT_GLIDE_S = 10.
 SLOW_HINT_MIN_SPEED = 1.  # m/s
@@ -122,10 +123,8 @@ class MazdaLong:
   def _hint_pressed(self, nanos: int, driving: bool, v_ego: float) -> None:
     if self.slow_hint == "glide" and nanos - self._hint_ns < SLOW_HINT_DOUBLE_S * 1e9:
       self.slow_hint = "stop"
-    elif self.slow_hint == "glide":
-      self._hint_ns = nanos  # more of it: the glide restarts
-    elif self.slow_hint == "stop":
-      self.slow_hint = "none"
+    elif self.slow_hint != "none":
+      self.slow_hint = "none"  # pressed again: called off
     elif driving and v_ego > SLOW_HINT_MIN_SPEED:
       self.slow_hint, self._hint_ns = "glide", nanos
 
