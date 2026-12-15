@@ -9,6 +9,7 @@ from tools.scripts.car.mazda_pcm_twin import (
   Model,
   arbitrate_emergency,
   arbitrate_min,
+  arbitrate_shadow,
   dipped,
   model,
   predict,
@@ -190,6 +191,13 @@ class TestRace(unittest.TestCase):
     python = simulate_race(radar, 0.3, m, 16 * MS, op_jitter_ns=200 * 1000)
     self.assertGreater(panda.win_rate, python.win_rate)
     self.assertGreater(panda.win_rate, 0.9)
+
+  def test_the_cars_arbitration_keeps_the_radars_brake(self):
+    # radar_shadow.Arbiter, the one the car runs: the hard brake comes through, and cruise is openpilot's
+    r = simulate_race(self.brake_trace(), 0.3, model("latest10+differs"), 500_000, arb=arbitrate_shadow())
+    self.assertTrue(r.reached_radar_brake)
+    self.assertLessEqual(r.max_raced_brake, -3.0 + 0.08 + 1e-9)
+    self.assertGreater(r.win_rate, 0.9)
 
   def test_emergency_arbitration_lets_cruise_through(self):
     # radar coasting, openpilot wanting to accelerate: openpilot owns the command most of the time

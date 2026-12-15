@@ -202,6 +202,21 @@ def arbitrate_emergency(brake_threshold: float = -1.5) -> Callable[[float, float
   return arb
 
 
+def arbitrate_shadow() -> Callable[[float, float], float]:
+  """The arbitration the car runs (opendbc radar_shadow.Arbiter): as arbitrate_emergency, with hysteresis on the
+  switch and a command that starts from the radar's and never rises by more than its jerk limit per frame"""
+  from opendbc.car.mazda.radar_shadow import Arbiter
+  arbiter = None
+
+  def arb(radar_accel: float, op_accel: float) -> float:
+    nonlocal arbiter
+    if arbiter is None:
+      arbiter = Arbiter()
+      arbiter.reset(radar_accel)
+    return arbiter.update(radar_accel, op_accel)
+  return arb
+
+
 def radar_trace(duration_ns: int, accel, period_ns: int = OUT_PERIOD_NS, start_counter: int = 0,
                 jitter_ns: int = 0, start_ns: int = 0) -> list[Frame]:
   """A stock-radar CRZ_INFO stream: a frame every period_ns (+/- jitter), counter rising, accel = accel(t) (a callable
@@ -320,10 +335,11 @@ def _demo() -> None:
     return -3.0 if 4_000_000_000 <= t < 5_000_000_000 else -0.05
   radar = radar_trace(dur, radar_accel, jitter_ns=2_000_000)
   m = model("latest10+differs")
-  print(f"model {m.name}, radar 50 Hz with a 1 s brake to -3.0, openpilot wants +0.3, emergency arbitration < -1.5")
+  print(f"model {m.name}, radar 50 Hz with a 1 s brake to -3.0, openpilot wants +0.3, the car's arbitration (radar_shadow)")
   print(f"{'reaction':>12} {'op wins':>9} {'onset lag':>10} {'full brake':>11} {'hardest brake':>14}")
-  for label, rxn in (("panda 0.5 ms", 500_000), ("5 ms", 5_000_000), ("10 ms", 10_000_000), ("python 16 ms", 16_000_000)):
-    r = simulate_race(radar, 0.3, m, rxn, op_jitter_ns=200_000)
+  for label, rxn in (("panda 0.5 ms", 500_000), ("python 3 ms", 3_000_000), ("python 8 ms", 8_000_000),
+                     ("python 12 ms", 12_000_000), ("python 16 ms", 16_000_000)):
+    r = simulate_race(radar, 0.3, m, rxn, arb=arbitrate_shadow(), op_jitter_ns=200_000)
     print(f"{label:>12} {r.win_rate:>8.0%} {r.emergency_lag:>9.3f} {str(r.reached_radar_brake):>11} {r.max_raced_brake:>13.2f}")
   print("onset lag: extra braking delay at the brake's start, from openpilot's cruise accel (m/s^2), a transient")
   print("full brake: the raced output still reached the radar's hardest braking")

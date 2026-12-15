@@ -131,6 +131,59 @@ weaken the final brake. On a 1 s brake to −3.0 with openpilot cruising at +0.3
 and still reaches −3.0, while openpilot-in-Python timing (16 ms) owns under half. That is why a race belongs in the
 panda, and why the panda must still take the more negative command during emergency braking.
 
+## The radar shadow: openpilot's acceleration with the radar alive
+
+[radar_shadow.py](../opendbc_repo/opendbc/car/mazda/radar_shadow.py) is the race above on the car, sent from
+openpilot, with no change to the panda. It is off by default (`MazdaRadarShadow`), and it never silences the radar.
+
+**When it sends.** The radar has the bus, the driver's own MRCC is engaged, openpilot is engaged with longitudinal
+active, and no pedal is pressed. On the control frame a radar `CRZ_INFO` arrives in, a copy goes out on bus 0 with the
+counter one further and openpilot's `ACCEL_CMD`. Every other bit is the radar's. `CRZ_CTRL`, the tracks and bus 2 stay
+the radar's.
+
+**What it sends.** Each element is a named technique, apart from the thresholds:
+
+| Element | Basis |
+| --- | --- |
+| The copy carries min(radar, openpilot) while the radar brakes hard, and at a standstill | Selector (override) control: Åström & Hägglund, *Advanced PID Control* (2006). Priority of collision mitigation over ACC: ISO 22839, UN R152 |
+| Priority taken below −1.5, given back above −1.0 m/s² | Hysteresis switching against chatter: Liberzon, *Switching in Systems and Control* (2003) |
+| The command starts at the radar's and rises by at most 4 m/s³; falling is never limited | Bumpless transfer: Hanus, Kinnaert & Henrotte, *Automatica* 23(6), 1987 |
+| The plan is shaped by the same `LongControl` as when openpilot owns the radar | Stock command statistics, as there |
+| **Heuristic:** the −1.5 and −1.0 thresholds | The values the simulation was run with. Grounded alternatives: the pure low select (openpilot may only brake more than the radar), or a threshold from the radar's own command statistics once its emergency path is identified |
+
+**When it doesn't.** No copy goes out for a frame that isn't the radar's engaged frame with a checksum reproduced
+here, that carries a stop or unlatch bit (the radar's stop and go stay whole), or whose command is outside
+−3.5 to +2.0 m/s². With no copy, the radar's next frame is taken again: the fallback is the stock car.
+
+**What to expect from openpilot's timing.** A copy leaves 3 to 16 ms after the radar's frame. Against
+`latest10+differs`, the slowest read that fits drive 5d, with the car's own arbitration
+(`python3 tools/scripts/car/mazda_pcm_twin.py`):
+
+| Copy delay | openpilot owns | Full radar brake reached |
+| --- | --- | --- |
+| 0.5 ms (a panda would) | 100 % | yes |
+| 3 ms | 100 % | yes |
+| 8 ms | 100 % | yes |
+| 12 ms | 84 % | yes |
+| 16 ms | 45 % | yes |
+
+A cycle openpilot loses carries the radar's own command for 20 ms, so the two commands mix when the delay is long. A
+faster read by the PCM (5 ms fits drive 5d as well) loses fewer.
+
+**Not yet known, and not covered by the simulation.**
+
+- Where the radar's emergency braking travels. If it is a message of its own, the shadow doesn't touch it. If it is
+  `CRZ_INFO.ACCEL_CMD`, the low select keeps it, with the onset lag above. Neither has been observed on the car.
+- Everything the twin knows was measured stopped, with the radar silenced. Moving acceptance rests on drives 47 and 48.
+- The panda doesn't enforce the low select. It checks the copy like any `CRZ_INFO`: −3.5 to +2.0 m/s², and engaged
+  only while controls are allowed.
+- Set speed and following distance are still the radar's to show on the cluster; openpilot follows the same set speed
+  (`pcmCruise`) and the stock distance bars.
+
+**Running it.** Set `MazdaRadarShadow`, leave the radar with stock (no held distance-plus), and engage MRCC as usual.
+The banner reads "radar shadow armed", then "OP ACC + RADAR" while copies go out, and "RADAR BRAKING" while the radar's
+braking has priority. Pressing either pedal, cancelling, or disengaging openpilot stops the copies at once.
+
 ## Apparatus
 
 - [acceptance_probe.py](../opendbc_repo/opendbc/car/mazda/acceptance_probe.py): the tests, the tags, the schedule and the
