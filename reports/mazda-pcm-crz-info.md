@@ -94,6 +94,14 @@ openpilot stops sending, the radar's next frame is taken again. Nothing has to b
 **No copy is sent** when stock cruise is not engaged, a pedal is pressed, the radar's frame carries a stop or unlatch
 bit, the radar's command is outside openpilot's limits, or the checksum cannot be reproduced.
 
+**No copy is sent during stock AEB either.** This is what the Tesla and Honda safety modes do: while the stock system
+brakes for a collision, openpilot sends no longitudinal command and the stock one goes through. Here that only takes
+stopping the copies, and the radar's next frame is taken 20 ms later. The signal is an assumption:
+`CAM_PEDESTRIAN.AEB_NOT_ENGAGED` (0x25D, from the camera) at 0. It read 1 in every one of about 104,000 frames over
+seven drives (4a to 60), none of which had an AEB event, so what it does in one has never been seen. If the bit means
+something else and sits at 0, stock+OP sends nothing and the car drives on stock cruise. It is not wired to openpilot's
+stock AEB alert, which would stay on screen in that case.
+
 **What goes in the copy:**
 
 | Situation | Command | Basis |
@@ -133,6 +141,8 @@ The −1.5 and −1.0 thresholds are a heuristic. They are the values the simula
 
 - **Where the radar's emergency braking travels is not known.** If it is `CRZ_INFO.ACCEL_CMD`, the priority rule passes
   it. If it is another message, stock+OP does not touch it. Neither has been seen on the road.
+- **The stock AEB signal is assumed, not confirmed.** See above. Nothing on screen says that stock+OP yielded to it:
+  the `stock+OP` line just goes away.
 - **The priority rule is untested on the road.** It is tested in unit tests and the twin only.
 - **About 3% of cycles go to the radar.** In those 20 ms the car follows the radar's command, which near a stop can be
   an acceleration.
