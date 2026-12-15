@@ -148,6 +148,10 @@ The −1.5 and −1.0 thresholds are a heuristic. They are the values the simula
   an acceleration.
 - **The radar's gentle slowing is overridden.** If the radar sees a car that openpilot's camera does not, openpilot
   keeps its own plan until the radar asks below −1.5 m/s². Use stock only in bad visibility.
+- **`no SBS` only knows the setting.** It reads `CAM_SETTINGS.SBS_SCBC`, which was 2 (on) in every frame of seven
+  drives. That 1 means off is from the DBC and has not been seen. A camera or radar fault that disables SBS is not
+  detected: no signal for it is known, and only the car's own cluster shows it. A short drive with SBS switched off,
+  and one with the camera covered, would settle both.
 - **The panda does not enforce any of this.** The arbitration is in Python.
 - **The track scaling is unverified** against a moving drive, and two of six track messages are not decoded.
 - **The car-level tests have not been run** where this was written (see below).
@@ -170,6 +174,7 @@ The −1.5 and −1.0 thresholds are a heuristic. They are the values the simula
 | `stock+OP` (cyan) | copies are going out and the PCM follows them |
 | `stock+OP 63%` (red) | the PCM followed openpilot in under 80% of the last second |
 | `radar brake` (amber) | the radar is braking hard and has priority |
+| `no SBS` (red) | the car's collision braking (SBS) is switched off in its settings, so stock+OP has none behind it. A warning only: the copies go on |
 | `glide 12 s`, `stop` | the RES hint |
 
 No `stock+OP` line means no copy is going out: the car's own cruise is driving, or nothing is engaged.
