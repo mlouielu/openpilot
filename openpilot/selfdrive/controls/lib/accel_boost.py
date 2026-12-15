@@ -290,7 +290,8 @@ class SetSpeedBlend(SetSpeedPull):
 # the camera lost for a second but the model still sees: the plan reads them, the request alone doesn't; on the open
 # road the plan gates cost 0.02 of the lift)
 MODEL_PULL_OVER = 0.3  # m/s^2
-MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W = [1.5, 2.5], [0., 1.]  # s behind a lead: no pull / full
+MODEL_PULL_GAP_BEYOND = 1.0  # s of road beyond the IDM gap: the full pull; none inside the gap (drive 31: the pull, on
+                             # down to 1.5 s, drove into the bar's gap at 75 mph, the net then held the MPC to a glide)
 MODEL_PULL_TTC_BP, MODEL_PULL_TTC_W = [10., 20.], [0., 1.]  # s to a lead at the closing speed: no pull / full (exploit_sim: closing
                                                             # 3.3 m/s at 2.5 s with the lift on, the MPC then braked -0.72 for -0.30)
 MODEL_PULL_VETO_BP, MODEL_PULL_VETO_W = [-0.2, 0.], [0., 1.]  # the model's request: slowing, no pull / full
@@ -306,15 +307,47 @@ def plan_stops(model) -> bool:
   return low is not None and low[0] < PLAN_STOP_V
 
 
+# The desired gap of the Intelligent Driver Model (Treiber, Hennecke & Helbing, Phys. Rev. E 2000): the stop distance,
+# the bar's time at our speed, and the closing term v x dv / (2 sqrt(a b)), the gap an approach at this closing speed
+# needs to end at the bar's with comfortable braking. It grows with the closing speed, so a car is driven up to from
+# beyond it and the gap is never driven through: the driver's rule at highway speed (drive 31), the gap strictly over
+# the bar's whether following or coming up on a car. As a time: the bar's headway plus dv / (2 sqrt(a b)), a variable
+# time headway in the closing speed (Yanakiev & Kanellakopoulos, IEEE Trans. Veh. Technol. 1998). a and b are the
+# IDM's comfortable acceleration and deceleration; a lead pulling away shrinks neither (the bar's is the least).
+# Model-led the MPC follows a headway grown with the closing speed too, MPC_HEADWAY_GAIN, so it brakes for the gap it
+# will need and arrives at the bar's from above (hwy_sim: at the bar's alone it took 8 s to get back over the bar from
+# 2.0 s, 17 s from 1.6). The gain is a heuristic, under the IDM's 0.45: the MPC's safe distance already holds a
+# closing term, (v^2 - v_lead^2) / (2 x 2.5) (long_mpc's comfort brake), near the IDM's, and the IDM's on top braked
+# -1.9 for a car 13 mph slower seen 124 m ahead, -2.8 for one braking -2.9 (hwy_sim)
+IDM_A, IDM_B = 0.73, 1.67  # m/s^2
+MPC_HEADWAY_GAIN = 0.2  # s per m/s of closing
+
+
+def idm_headway(t_follow: float, closing: float) -> float:
+  """T + dv / (2 sqrt(a b)), s; closing: our speed over the lead's"""
+  return t_follow + max(closing, 0.) / (2 * np.sqrt(IDM_A * IDM_B))
+
+
+def mpc_headway(t_follow: float, closing: float) -> float:
+  """The MPC's following time, model-led: the bar's grown with the closing speed"""
+  return t_follow + MPC_HEADWAY_GAIN * max(closing, 0.)
+
+
+def idm_gap(v_ego: float, closing: float, t_follow: float, stop: float = 4.) -> float:
+  """s* = s0 + v T + v dv / (2 sqrt(a b)), m"""
+  return stop + v_ego * idm_headway(t_follow, closing)
+
+
 def model_pull(a_model: float, a_cruise: float, v_ego: float, v_cruise: float, lead=None, grade: float = 0.,
-               catch_up: float = 0., model=None) -> float:
+               catch_up: float = 0., model=None, t_follow: float = 2.2) -> float:
   """The model's request clipped to cruise (never over the set speed), lifted toward the stock pull as far as the model agrees.
-  lead: the radar's, present or not"""
+  lead: the radar's, present or not; t_follow: the bar's time, for the IDM gap the pull is off inside"""
   base = min(a_model, a_cruise)
   w = float(np.interp(a_model, MODEL_PULL_VETO_BP, MODEL_PULL_VETO_W))
   if lead is not None and lead.present:
-    w *= float(np.interp(lead.dRel / max(v_ego, 1.), MODEL_PULL_GAP_BP, MODEL_PULL_GAP_W))
     closing = v_ego - lead.vLead
+    gap = idm_gap(v_ego, closing, t_follow)
+    w *= float(np.interp(lead.dRel, [gap, gap + MODEL_PULL_GAP_BEYOND * v_ego], [0., 1.]))
     if closing > 0.1:
       w *= float(np.interp(lead.dRel / closing, MODEL_PULL_TTC_BP, MODEL_PULL_TTC_W))
   if model is not None:
@@ -504,27 +537,28 @@ def lead_pulling_away(lead, v_ego) -> bool:
 
 
 # Safety net, model-led: how much of the MPC's braking for a lead passes. All of it while the lead brakes
-# (lead_braking), within NET_TTC to collision, NET_GAP or NET_NEAR behind it, a stopped or crawling car within
-# NET_STOPPED_D, or a new lead's first NET_NEW_LEAD (the model reads a cut-in about a second late); the MPC's cruise
-# and e2e solutions pass as they are. Otherwise its braking is limited to the kinematic match to the bar's gap,
-# the lead's own deceleration + margin x closing^2 / (2 x room), room at least NET_MIN_ROOM_T of road (inside the bar
-# the camera's lead speed, not the gap, drives the MPC), and no more than a glide at NET_GLIDE while closing under
-# NET_SLOW_CLOSING (a jam's end slowing at -0.35 is followed at -0.35; a glide alone let the gap erode until the
-# gate opened and the MPC's -1.7 came through all at once). The margin is NET_MARGIN
-# beyond NET_TTC_FAR to collision and grows to NET_MARGIN_NEAR at NET_TTC, so the MPC comes through by degrees as a
-# jam's end nears rather than all at once at the gate. Drives 5-22: 118 highway over-brakes (20 s+ to collision,
-# median -0.63 for 4 s, 4.9 mph lost, 1.1 mph under the lead at the end) needed -0.39; no cut-in in 4.1 h had under
-# 8 s to collision, the two late brakes had 10-11. The floor eases up at NET_RATE_UP when the full regime ends, and
-# drops at once when the need grows
+# (lead_braking), within NET_TTC to collision, inside the IDM's desired gap (idm_gap: the bar's gap at our speed plus
+# the closing term) or NET_NEAR, a stopped or crawling car within NET_STOPPED_D, or a new lead's first NET_NEW_LEAD
+# (the model reads a cut-in about a second late); the MPC's cruise and e2e solutions pass as they are. Beyond the IDM
+# gap its braking is limited to the kinematic match to that gap, the lead's own deceleration + margin x closing^2 /
+# (2 x room), room at least NET_MIN_ROOM, and no more than a glide at NET_GLIDE while closing under NET_SLOW_CLOSING
+# (a jam's end slowing at -0.35 is followed at -0.35; a glide alone let the gap erode until the gate opened and the
+# MPC's -1.7 came through all at once). The margin is NET_MARGIN beyond NET_TTC_FAR to collision and grows to
+# NET_MARGIN_NEAR at NET_TTC, so at town speed the MPC comes through by degrees as a jam's end nears; at highway speed
+# the IDM gap opens first. Drives 5-22: 118 highway over-brakes (20 s+ to collision, median -0.63 for 4 s, 4.9 mph
+# lost, 1.1 mph under the lead at the end) needed -0.39; no cut-in in 4.1 h had under 8 s to collision, the two late
+# brakes had 10-11. The gate was a 1.2 s gap: drive 31, at 65-75 mph, leads seen at 2.1-2.8 s closing 2-3 m/s were
+# glided at -0.3 for 4-8 s while the gap went under the bar's 2.2 s (2.0 s three times, 1.65 s once), the driver
+# braking or pressing RES. The floor eases up at NET_RATE_UP when the full regime ends, and drops at once when the
+# need grows
 NET_TTC, NET_TTC_FAR = 10., 20.  # s
-NET_GAP = 1.2  # s
 NET_NEAR = 10.  # m
 NET_STOPPED_V, NET_STOPPED_D = 2., 60.  # m/s, m
 NET_NEW_LEAD = 1.0  # s
 NET_NEW_LEAD_FRAC = 0.3  # of the distance, the jump that is another car (a cut-in at the bar halves it; the camera's noise
                          # at twice the fitted level made a 15 % jump once a minute and gave the MPC a full second)
 NET_MARGIN, NET_MARGIN_NEAR = 1.3, 4.
-NET_MIN_ROOM, NET_MIN_ROOM_T = 5., 0.5  # m, s
+NET_MIN_ROOM = 5.  # m
 NET_STOP_DISTANCE = 4.  # m
 NET_CLOSING_TAU = 1.0  # s
 NET_LEAD_ACCEL_TAU = 2.0  # s: the camera's lead acceleration swings +-0.3 from second to second; a jam's end holds -0.35
@@ -565,11 +599,12 @@ class SafetyNet:
       return a_mpc
     c = max(self.closing.x, 0.)  # filtered: the camera's lead speed jumps (a lead really braking is lead_braking's)
     ttc = d / c if c > 0.1 else float('inf')
-    if (lead_braking(lead, v_ego) or ttc < NET_TTC or d < max(NET_GAP * v_ego, NET_NEAR) or
+    gap = idm_gap(v_ego, self.closing.x, t_follow, NET_STOP_DISTANCE)
+    if (lead_braking(lead, v_ego) or ttc < NET_TTC or d < max(gap, NET_NEAR) or
         (lead.vLead < NET_STOPPED_V and d < NET_STOPPED_D) or self.new_time < NET_NEW_LEAD):
       self.floor, self.limited = a_mpc, False  # the limit, when it comes, eases up from here
       return a_mpc
-    room = max(d - (t_follow * lead.vLead + NET_STOP_DISTANCE), NET_MIN_ROOM, NET_MIN_ROOM_T * v_ego)
+    room = max(d - gap, NET_MIN_ROOM)
     margin = float(np.interp(ttc, [NET_TTC, NET_TTC_FAR], [NET_MARGIN_NEAR, NET_MARGIN]))
     need = c ** 2 / (2 * room) if c > NET_SLOW_CLOSING else 0.
     target = min(NET_GLIDE, min(self.a_lead.x, 0.) - margin * need)

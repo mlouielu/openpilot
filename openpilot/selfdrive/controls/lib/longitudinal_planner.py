@@ -10,7 +10,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadApproach, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, \
   SetSpeedBlend, PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, bend_entry_floor, \
-  bend_floor, lead_braking, longitudinal_source, model_pull, path_lat_accel, plan_implied_accel
+  bend_floor, lead_braking, longitudinal_source, model_pull, mpc_headway, path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -144,6 +144,9 @@ class LongitudinalPlanner:
     radar = sm['radarState']
     if self.lead_speed is not None:
       radar = RadarView(radar, self.lead_speed.update(radar.leadOne, v_ego))
+    model_led = self.mazda_long_mode.mode() == LONG_MODE_MODEL
+    if model_led and t_follow_mpc is not None and radar.leadOne.present:  # closing on a car, the MPC aims at the gap it will need
+      t_follow_mpc = mpc_headway(t_follow_mpc, v_ego - radar.leadOne.vLead)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
       self.mpc.update(sm['modelV2'], radar, personality=personality, t_follow=t_follow_mpc, stop_distance=stop_distance)
@@ -168,7 +171,6 @@ class LongitudinalPlanner:
                                               action_t=action_t)
     mpc_lead = self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.lead2)
     t_follow_now = t_follow if t_follow is not None else follow_time(4)
-    model_led = self.mazda_long_mode.mode() == LONG_MODE_MODEL
     if model_led != self.model_led:  # switched: the layers coming in start fresh
       self.model_led = model_led
       for part in (self.cut_in, self.lead_smoothing, self.gap_deadband, self.closing_glide, self.safety_net, self.set_speed_pull, self.set_speed_blend):
@@ -225,7 +227,7 @@ class LongitudinalPlanner:
           output_a_target_e2e = max(output_a_target_e2e, entry)
         output_a_target_e2e = bend_floor(output_a_target_e2e, a_cruise, v_ego, v_cruise, sm['modelV2'], lead_d, grade, catch_up)
         unpulled = output_a_target_e2e
-        output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'])
+        output_a_target_e2e = model_pull(output_a_target_e2e, a_cruise, v_ego, v_cruise, lead, grade, catch_up, sm['modelV2'], t_follow_now)
       elif blended:
         lead = sm['radarState'].leadOne
         following = lead.present and lead.dRel > ((t_follow if t_follow is not None else follow_time(4)) + BLEND_FOLLOW_MARGIN) * v_ego
