@@ -30,11 +30,12 @@ class Car:
     self.owned = False
     self.v = 0.
     self.gas = False
+    self.stock_op = False
 
   def step(self, *frames: CanData, seconds: float = 0.1) -> None:
     for _ in range(round(seconds * 1e9 / DT_NS)):
       self.t += DT_NS
-      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas)
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op)
 
   def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
     self.step(btns(less, more), seconds=held_s)
@@ -111,6 +112,49 @@ class TestSlowHint:
     c.v = 12.
     res(c)
     assert c.ml.slow_hint == "none"
+
+
+class TestSlowHintStockOp:
+  """stock+OP: the radar has the bus, its MRCC is engaged, and openpilot sets the acceleration"""
+  def stock_op(self) -> Car:
+    c = Car()
+    c.enabled = c.stock_op = True
+    c.v = 12.
+    c.step()
+    return c
+
+  def test_res_hints_as_when_openpilot_owns_the_radar(self):
+    c = self.stock_op()
+    res(c)
+    assert c.ml.slow_hint == "glide"
+    res(c)
+    assert c.ml.slow_hint == "stop"
+    c.v = 0.2
+    c.step()
+    assert c.ml.slow_hint == "none"
+
+  def test_called_off_by_gas_disengaging_or_switching_to_stock_only(self):
+    for what, value in (("gas", True), ("enabled", False), ("stock_op", False)):
+      c = self.stock_op()
+      res(c)
+      setattr(c, what, value)
+      c.step()
+      assert c.ml.slow_hint == "none", what
+
+  def test_no_hint_with_stock_only(self):
+    c = Car()
+    c.enabled = True  # the driver's MRCC, openpilot only steers
+    c.v = 12.
+    res(c)
+    assert c.ml.slow_hint == "none"
+
+  def test_the_distance_buttons_stay_the_radars(self):
+    c = self.stock_op()
+    c.press(more=True)
+    c.press(less=True)
+    assert c.ml.bars == 4  # stock steps its own setting, read back from CRZ_CTRL
+    c.step(crz_ctrl(3))
+    assert c.ml.bars == 2
 
 
 class TestMazdaLong:

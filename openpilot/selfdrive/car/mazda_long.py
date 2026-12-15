@@ -81,9 +81,14 @@ class MazdaLong:
     return self._lead_level or None
 
   def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool, v_ego: float = 0.,
-             gas: bool = False) -> None:
+             gas: bool = False, stock_op: bool = False) -> None:
+    """stock_op: stock+OP is switched on, so openpilot also sets the acceleration while the radar has the bus"""
     if not self.enabled or not can_list:
       return
+    # openpilot drives: it owns the radar, or its acceleration goes out behind the live radar's frames. A RES press
+    # while the stock MRCC is engaged changes nothing on the car (drives 5f, 60: the set speed stayed), so it is free
+    # to be the hint there too
+    driving = cc_enabled and (radar_owned or stock_op)
 
     for nanos, frames in can_list:
       for address, dat, src in frames:
@@ -95,7 +100,7 @@ class MazdaLong:
           self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, cc_enabled, radar_owned)
           res = bool(dat[0] & 0x04) and not dat[2] & 0x08
           if res and not self._res_down:
-            self._hint_pressed(nanos, cc_enabled and radar_owned, v_ego)
+            self._hint_pressed(nanos, driving, v_ego)
           self._res_down = res
         elif address == MAZDA_CRZ_INFO and self.radar_booting and len(dat) > 4 and dat[4] & 0x04:
           self.radar_booting = False  # ACC_SET_ALLOWED: ready
@@ -114,7 +119,7 @@ class MazdaLong:
     if self.want_openpilot and not radar_owned and can_list[-1][0] - self._requested_ns > PENDING_TIMEOUT_S * 1e9:
       self.want_openpilot = False  # stock cruise never ended
 
-    if not (cc_enabled and radar_owned) or gas or (self.slow_hint == "stop" and v_ego < SLOW_HINT_STOPPED) or \
+    if not driving or gas or (self.slow_hint == "stop" and v_ego < SLOW_HINT_STOPPED) or \
        (self.slow_hint == "glide" and can_list[-1][0] - self._hint_ns > SLOW_HINT_GLIDE_S * 1e9):
       self.slow_hint = "none"
 

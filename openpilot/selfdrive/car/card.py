@@ -188,7 +188,8 @@ class Car:
     radar = getattr(self.CI.CS, "radar", None)
     bars = self.mazda_long.bars
     self.radar_owned = bool(radar is not None and radar.owned)
-    self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed)
+    self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed,
+                           self.mazda_stock_acc.stock_op())
     if self.mazda_long.bars != bars:
       self.params.put("MazdaFollowBars", self.mazda_long.bars)
 
