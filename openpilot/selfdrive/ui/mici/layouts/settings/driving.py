@@ -19,6 +19,12 @@ class DrivingLayoutMici(NavScroller):
                                                                "Aggressive follows closer, with firmer gas and braking.\n" +
                                                                "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
                                                                "Use the steering wheel distance button on supported cars.")
+    # the Mazda with openpilot longitudinal: who sets the acceleration while the stock radar has the bus
+    self._stock_acc_mode = BigMultiParamToggle("stock ACC", "MazdaStockAccMode", ["stock only", "stock+OP"],
+                                               description="With the car's own cruise control engaged and its radar on.\n" +
+                                                           "Stock only: the car's cruise control sets the speed.\n" +
+                                                           "Stock+OP: openpilot sets it, and the radar's hard braking still comes through.")
+    self._stock_acc_mode.set_visible(lambda: ui_state.CP is not None and ui_state.CP.brand == "mazda" and ui_state.has_longitudinal_control)
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -31,6 +37,7 @@ class DrivingLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       self._personality_toggle,
+      self._stock_acc_mode,
       self._initial_cruise_speed,
       always_on_dm_toggle,
       ldw_toggle,
@@ -69,6 +76,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
+    self._stock_acc_mode.refresh()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
