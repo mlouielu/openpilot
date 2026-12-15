@@ -146,7 +146,7 @@ class LongitudinalPlanner:
       radar = RadarView(radar, self.lead_speed.update(radar.leadOne, v_ego))
     model_led = self.mazda_long_mode.mode() == LONG_MODE_MODEL
     if model_led and t_follow_mpc is not None and radar.leadOne.present:  # closing on a car, the MPC aims at the gap it will need
-      t_follow_mpc = mpc_headway(t_follow_mpc, v_ego - radar.leadOne.vLead)
+      t_follow_mpc = mpc_headway(t_follow_mpc, v_ego - radar.leadOne.vLead, radar.leadOne.vLead)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
       self.mpc.update(sm['modelV2'], radar, personality=personality, t_follow=t_follow_mpc, stop_distance=stop_distance)

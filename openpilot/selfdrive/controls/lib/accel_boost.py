@@ -318,9 +318,14 @@ def plan_stops(model) -> bool:
 # will need and arrives at the bar's from above (hwy_sim: at the bar's alone it took 8 s to get back over the bar from
 # 2.0 s, 17 s from 1.6). The gain is a heuristic, under the IDM's 0.45: the MPC's safe distance already holds a
 # closing term, (v^2 - v_lead^2) / (2 x 2.5) (long_mpc's comfort brake), near the IDM's, and the IDM's on top braked
-# -1.9 for a car 13 mph slower seen 124 m ahead, -2.8 for one braking -2.9 (hwy_sim)
+# -1.9 for a car 13 mph slower seen 124 m ahead, -2.8 for one braking -2.9 (hwy_sim). It is a following policy, for a
+# car driving ahead: a stopped or crawling car is the lead approach's and the MPC's own (queue_sim: the headway grown
+# with our whole speed braked -2.8 to -3.5 for stopped cars seen at 70-95 m, where -1.6 to -2.0 did), so it fades in
+# over MPC_HEADWAY_LEAD_V of the lead's speed and is bounded at MPC_HEADWAY_MAX (both heuristics)
 IDM_A, IDM_B = 0.73, 1.67  # m/s^2
 MPC_HEADWAY_GAIN = 0.2  # s per m/s of closing
+MPC_HEADWAY_MAX = 1.0  # s
+MPC_HEADWAY_LEAD_V = [2., 5.]  # m/s: a crawl, none / full
 
 
 def idm_headway(t_follow: float, closing: float) -> float:
@@ -328,9 +333,10 @@ def idm_headway(t_follow: float, closing: float) -> float:
   return t_follow + max(closing, 0.) / (2 * np.sqrt(IDM_A * IDM_B))
 
 
-def mpc_headway(t_follow: float, closing: float) -> float:
-  """The MPC's following time, model-led: the bar's grown with the closing speed"""
-  return t_follow + MPC_HEADWAY_GAIN * max(closing, 0.)
+def mpc_headway(t_follow: float, closing: float, v_lead: float) -> float:
+  """The MPC's following time, model-led: the bar's grown with the closing speed on a car driving ahead"""
+  w = float(np.interp(v_lead, MPC_HEADWAY_LEAD_V, [0., 1.]))
+  return t_follow + min(MPC_HEADWAY_GAIN * max(closing, 0.), MPC_HEADWAY_MAX) * w
 
 
 def idm_gap(v_ego: float, closing: float, t_follow: float, stop: float = 4.) -> float:

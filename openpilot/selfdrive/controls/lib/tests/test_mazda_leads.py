@@ -10,7 +10,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import CLOSING_FLOOR, CLOSING_
   LeadView, ClosingGlide, CutInSoftening, GapDeadband, LeadSpeedFilter as _LSF, NewLead, StoppedLeadMemory, lead_braking, LeadSmoothing, \
   LeadSpeedFilter, LeadApproach, OutputSmoother, LEAD_STOP_GAP, PLAN_BRAKE_GENTLE, PLAN_BRAKE_STANDARD, \
   MODEL_PULL_OVER, NET_GLIDE, NET_NEW_LEAD, NET_RATE_UP, SafetyNet, bend_entry_floor, bend_floor, curve_accel, curve_exit_accel, \
-  model_pull, \
+  model_pull, mpc_headway, \
   stock_cruise_accel, CURVE_LAT_BP, CURVE_LAT_V
 
 MPH = CV.MPH_TO_MS
@@ -506,6 +506,16 @@ class TestSafetyNet:
     assert self.drive(net, -1.5, v, lead(90., 27.), 3.) == NET_GLIDE  # eased up to the glide
     net.closing.x = 2.  # the lead slows: the IDM gap grows past it, the MPC's at once
     assert net.update(-1.5, True, v, lead(90., 26.), self.TF) == -1.5
+
+
+class TestMpcHeadway:
+  def test_grows_with_the_closing_on_a_car_driving_ahead(self):
+    assert mpc_headway(2.2, 0., 30.) == 2.2
+    assert mpc_headway(2.2, -2., 30.) == 2.2  # pulling away: the bar's
+    assert mpc_headway(2.2, 3., 30.) == pytest.approx(2.8)
+    assert mpc_headway(2.2, 8., 25.) == pytest.approx(3.2)  # bounded
+    assert mpc_headway(2.2, 13., 0.) == 2.2  # a stopped car: the lead approach's and the MPC's own
+    assert mpc_headway(2.2, 10., 3.5) == pytest.approx(2.7)  # a crawl at 3.5 m/s: half
 
 
 class TestModelPull:
