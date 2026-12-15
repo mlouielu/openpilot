@@ -9,7 +9,8 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 
-# debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed,
+# debug: the Mazda's longitudinalSource at the top right of the camera view while openpilot controls its speed (it
+# owns the radar, or stock+OP is switched on),
 # what set the acceleration, after the way it's planned: "pull" (the set-speed pull), "blend" (blended) or "model"
 # (model-led, the MPC a safety net). Tapping it cycles the three (MazdaLongBlended, MazdaLongMode). Under it the plan
 # brake's mode, tapped through off, early, gentle, late and standard (MazdaPlanBrake), and under that, while a hint is
@@ -26,6 +27,9 @@ SOURCE_COLORS = {
   'plan': (255, 90, 90),  # braking for a stop or slowdown the model's plan shows ahead
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
+  'stock_op': (90, 220, 255),  # stock+OP: openpilot's acceleration goes out behind the live radar's frames
+  'stock_op_low': (255, 60, 60),  # and the PCM takes the radar's own frames often
+  'stock_op_radar': (255, 170, 40),  # and the radar is braking hard: its command has priority
   'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
 }
 LONG_MODE_MODEL = 1  # MazdaLongMode: 0 the stack (pull or blend), 1 model-led
@@ -39,6 +43,7 @@ SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confiden
 SOURCE_TOP = 12
 SOURCE_PAD = 6
 SOURCE_TAP_PAD = 24  # px around the label that still counts as a tap on it
+STOCK_OP_SHARE_LOW = 0.8  # under it the PCM status turns red and shows the share
 _source_rect: rl.Rectangle | None = None  # where the label was last drawn, None while it isn't
 _plan_rect: rl.Rectangle | None = None  # and the plan brake's
 
@@ -69,13 +74,29 @@ def long_source_tapped(pos) -> bool:
   return True
 
 
+def stock_op_status(stock_acc) -> tuple[str, str] | None:
+  """The PCM status line of stock+OP, (text, SOURCE_COLORS key), None while no copy goes out. Whose command the PCM
+  follows is read from its own ACCEL_REQUEST: nothing to say while it is openpilot's, the share once the radar's own
+  frames get through often, and a word while the radar's hard braking has priority"""
+  if not stock_acc.radarShadow:
+    return None
+  if stock_acc.radarShadowPriority:
+    return "radar brake", 'stock_op_radar'
+  share = stock_acc.radarShadowPcmShare
+  if 0 <= share < STOCK_OP_SHARE_LOW:
+    return f"stock+OP {round(share * 100)}%", 'stock_op_low'
+  return "stock+OP", 'stock_op'
+
+
 def draw_long_source(rect: rl.Rectangle) -> None:
   """The source label for the camera view in rect"""
   global _source_rect, _plan_rect
   _source_rect = _plan_rect = None
   stock_acc = ui_state.sm['stockAcc']
-  if not (ui_state.started and stock_acc.followBars > 0 and str(stock_acc.owner) == 'openpilot' and
-          ui_state.received_since_started('longitudinalSource')):
+  # openpilot plans the speed: it owns the radar, or stock+OP is switched on and the radar has the bus
+  owner = str(stock_acc.owner)
+  planning = owner == 'openpilot' or (owner == 'stock' and stock_acc.radarShadowArmed)
+  if not (ui_state.started and stock_acc.followBars > 0 and planning and ui_state.received_since_started('longitudinalSource')):
     return
   long_source = ui_state.sm['longitudinalSource']
   source = str(long_source.source)
@@ -101,18 +122,24 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
-  # the hint's state while one is armed, whichever source is binding: the glide's seconds left, or the stop
+  # under them, one small line each: stock+OP's PCM status while its copies go out, and the hint's state while one is
+  # armed, whichever source is binding: the glide's seconds left, or the stop
+  lines = []
+  status = stock_op_status(stock_acc)
+  if status is not None:
+    lines.append(status)
   hint = str(stock_acc.slowHint)
-  if hint == 'none':
-    return
-  text = f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop'
-  size = measure_text_cached(font, text, PLAN_FONT_SIZE)
-  x = rect.x + rect.width - SOURCE_RIGHT - size.x
-  y = _plan_rect.y + _plan_rect.height + PLAN_GAP + SOURCE_PAD / 2
-  hint_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
-  rl.draw_rectangle_rounded(hint_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
-  r, g, b = SOURCE_COLORS['hint']
-  rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
+  if hint != 'none':
+    lines.append((f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop', 'hint'))
+  above = _plan_rect
+  for text, color in lines:
+    size = measure_text_cached(font, text, PLAN_FONT_SIZE)
+    x = rect.x + rect.width - SOURCE_RIGHT - size.x
+    y = above.y + above.height + PLAN_GAP + SOURCE_PAD / 2
+    above = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
+    rl.draw_rectangle_rounded(above, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+    r, g, b = SOURCE_COLORS[color]
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
 
 class LongIndicator(Widget):
