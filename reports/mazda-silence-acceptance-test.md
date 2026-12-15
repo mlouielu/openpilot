@@ -18,10 +18,13 @@ in the accel payload.
 
 - [acceptance_probe.py](../opendbc_repo/opendbc/car/mazda/acceptance_probe.py): a developer-only harness,
   `AcceptanceProbe`, off by default (`carcontroller.acceptance_probe_enabled`). While openpilot owns the radar, is
-  engaged, and the car is stopped, it overrides the **bus-0** `CRZ_INFO` counter and `ACCEL_CMD` with scheduled test
-  bursts. Bus 2 (the camera) always gets the clean monotonic frame, so a malformed counter or wrong checksum never
-  reaches the camera. Each burst is preceded by a 1 s gap of clean monotonic frames so the PCM's last-accepted counter
-  is well defined, and a burst stops at once if ownership or standstill is lost.
+  engaged, the car is stopped, and the driver is off the gas, it overrides the **bus-0** `CRZ_INFO` counter and
+  `ACCEL_CMD` with scheduled test bursts. The injected frames are engaged (so the PCM processes them) but force the
+  stop hold — `STOPPING` on, no `RESUME_UNLATCHING` — so the car stays at 0 and the set-speed pull cannot launch it
+  while the probe runs; pressing the gas ends the probe and hands control back. Bus 2 (the camera) always gets the
+  clean monotonic frame, so a malformed counter or wrong checksum never reaches the camera. Each burst is preceded by
+  a 1 s gap of clean monotonic frames so the PCM's last-accepted counter is well defined, and a burst stops at once if
+  ownership or standstill is lost.
 - [mazda_acceptance_scan.py](../tools/scripts/car/mazda_acceptance_scan.py): the offline scorer. It reads the route's
   raw CAN, decodes openpilot's sent `CRZ_INFO` (from `sendcan`) and the PCM's `CRZ_EVENTS` (from `can`) by hand, since
   the deliberately malformed frames would be dropped by `CANParser`, pairs each sent frame with the next echo, groups
