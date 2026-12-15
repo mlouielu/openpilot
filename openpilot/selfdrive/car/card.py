@@ -277,6 +277,8 @@ class Car:
       sa_send.stockAcc.radarShadowArmed = self.mazda_shadow.on() and shadow is not None
       sa_send.stockAcc.radarShadow = bool(getattr(shadow, "active", False))
       sa_send.stockAcc.radarShadowPriority = bool(getattr(shadow, "radar_priority", False))
+      share = getattr(shadow, "pcm_share", None)
+      sa_send.stockAcc.radarShadowPcmShare = -1. if share is None else share
       sa_send.stockAcc.acceptanceProbe = bool(getattr(self.CI.CC, "acceptance_injecting", False))
       sa_send.stockAcc.acceptanceProbeArmed = self.mazda_acceptance.on()
       # getattr throughout: an opendbc without the live verdicts (e.g. a submodule not yet updated) must not crash card
