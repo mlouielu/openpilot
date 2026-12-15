@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
-from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong
+from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong, MazdaRadarProbe
 
 REPLAY = "REPLAY" in os.environ
 
@@ -159,6 +159,7 @@ class Car:
     self.stock_acc = StockAcc(self.CP)
     self.mazda_fuel = MazdaFuel(self.CP)
     self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
+    self.mazda_probe = MazdaRadarProbe(self.CP, self.params)
     self.radar_owned = False
     self.mazda_long_apply(self.CS_prev)
 
@@ -215,7 +216,10 @@ class Car:
   def mazda_long_apply(self, CS: car.CarState):
     # the stock radar keeps the bus until a held distance+ asks for openpilot longitudinal
     if self.mazda_long.enabled:
-      self.CI.CC.radar_release_requested = not self.mazda_long.want_openpilot
+      # probing the PCM needs the radar driving: it keeps (or gets back) the bus while the switch is set
+      probe = self.mazda_probe.on()
+      self.CI.CC.radar_probe_enabled = probe
+      self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
       lead = self.sm['radarState'].leadOne
