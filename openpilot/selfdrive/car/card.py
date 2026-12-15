@@ -272,10 +272,11 @@ class Car:
       sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
       sa_send.stockAcc.acceptanceProbe = bool(getattr(self.CI.CC, "acceptance_injecting", False))
       sa_send.stockAcc.acceptanceProbeArmed = self.mazda_acceptance.on()
+      # getattr throughout: an opendbc without the live verdicts (e.g. a submodule not yet updated) must not crash card
       acceptance = getattr(self.CI.CC, "acceptance", None)
-      verdict = acceptance.last_verdict if acceptance is not None else None
+      verdict = getattr(acceptance, "last_verdict", None)
       if verdict is not None:
-        sa_send.stockAcc.acceptanceVerdictCount = acceptance.verdict_count
+        sa_send.stockAcc.acceptanceVerdictCount = getattr(acceptance, "verdict_count", 0)
         sa_send.stockAcc.acceptanceVerdictAccepted = verdict.accepted
         sa_send.stockAcc.acceptanceVerdictTest = verdict.test_index + 1
     self.pm.send('stockAcc', sa_send)
