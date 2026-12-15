@@ -1,49 +1,70 @@
 #!/usr/bin/env python3
-"""Score an acceptance-probe route offline (opendbc acceptance_probe.py).
+"""Score an acceptance-probe route offline (opendbc acceptance_probe.py) and fit the PCM twin to it (mazda_pcm_twin.py).
 
-While the probe runs, openpilot owns the radar and holds the car stopped. Every probe CRZ_INFO (0x21B) frame on bus 0
-sends GAP_ACCEL (0.0) except the frame under test, which sends DIP_ACCEL (-0.3) as HOLD_FRAMES identical copies (same
-counter, payload and checksum validity). What the frame under test carries is set by the test: a counter one ahead
-(the positive control), a wrong checksum, a reappearing lower counter, a repeat, a reappearance three back, or a skip.
+While the probe runs, openpilot owns the radar, holds the car stopped and sends every CRZ_INFO (0x21B) on bus 0, every
+control frame. Each test is a gap of baseline frames (0.0 m/s^2) ending in a tag, then the test's frames:
+  - the tag sends -(i + 1) / 1024 m/s^2, i the index into acceptance_probe.TESTS; its counter is L, the last accepted
+  - step+d: L+d held as 4 copies of a -0.3 dip (step+1 is the positive control, step+0 the repeat)
+  - checksum: step+1 with a wrong checksum
+  - pairs: a dip and a baseline frame in one control frame (back to back) or 10 ms apart, with the same counter or the
+    next two, then held
+The PCM reports what it acts on in CRZ_EVENTS (0x21F) ACCEL_REQUEST, rate-limited at a stop (~0.08 m/s^2 per 20 ms), so
+each test is judged by whether ACCEL_REQUEST dipped DIP_THRESH below its baseline within 250 ms of the test's first frame.
+CRZ_EVENTS.ACCEL_CMD is only a coarse copy of ACCEL_REQUEST, not an echo of our command.
 
-The PCM reports what it acts on in CRZ_EVENTS (0x21F) ACCEL_REQUEST, the accel it forwards to the DSC. At a stop that
-is rate-limited (~0.08 m/s^2 per 20 ms, ~4 m/s^3) and updates every other 50 Hz row, so no per-frame value ever
-matches row for row. An accepted marked frame drives the PCM's target to -0.3 for ~80 ms and ACCEL_REQUEST dips
-~0.24-0.3 below its 0.0 baseline; a rejected one leaves the PCM state unchanged, its identical copies are rejected
-too, and ACCEL_REQUEST stays flat. So each marked run is judged by that dip. CRZ_EVENTS.ACCEL_CMD is only a coarse copy
-of ACCEL_REQUEST (~1/128 m/s^2 per bit), not an independent echo, and is printed for reference only.
+The twin then replays every CRZ_INFO the PCM received (ours, and the stock radar's if it talked) under each candidate
+model, a counter rule times a processing behavior, and ranks the models by how well they predict the observed dips.
+The panda echoes every frame it sends (src 128); for the pairs those echoes confirm the order the two frames went out.
+Tests are named by acceptance_probe.py, which is loaded from the opendbc checkout next to this script: one definition.
 
-Logs from the earlier staircase design (a distinct -0.1 rung per frame) are not scoreable by this version.
+Logs from the earlier probe designs (the staircase, or the marked frame without tags) are not scoreable by this version.
 
-The injected frames carry bad counters and checksums on purpose, which opendbc's CANParser would drop, so this
-decodes the raw bytes directly. Input is a raw CAN dump (one line "<nanos> <kind> <addr> <bus> <src> <hex>", as
-tools/lib dumps) or, with --route, a logreader route or a local route path.
+The injected frames carry odd counters and wrong checksums on purpose, which opendbc's CANParser would drop, so this
+decodes the raw bytes. Input is a raw CAN dump (one line "<nanos> <kind> <addr> <bus> <src> <hex>") or, with --route, a
+logreader route or a local route path:
 
   python3 mazda_acceptance_scan.py drive.txt
   python3 mazda_acceptance_scan.py --route "<route>|<seg>"
   python3 mazda_acceptance_scan.py --route /tmp/c5/tmp/c4/0000004a--c788cbc7e8
 """
 import argparse
+import bisect
 import glob
+import importlib.util
 import os
 import re
 import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+try:
+  from tools.scripts.car.mazda_pcm_twin import Frame, predict_all, rank
+except ImportError:
+  from mazda_pcm_twin import Frame, predict_all, rank
 
 CRZ_INFO = 0x21B
 CRZ_EVENTS = 0x21F
+TX_ECHO_BUS = 128  # the panda's echo of a frame it sent on bus 0
+WINDOW_NS = 250_000_000  # judge a test this long after its first frame (~12 CRZ_EVENTS samples)
+PAIR_ECHO_NS = 100_000_000  # look this long after a pair's first frame for its echoes
+GAP_RAW = 4096  # ACCEL_CMD raw for 0.0 m/s^2: 1/1024 m/s^2 per bit, offset -4 m/s^2
+PROBE_PATH = Path(__file__).resolve().parents[3] / "opendbc_repo" / "opendbc" / "car" / "mazda" / "acceptance_probe.py"
 
-# keep in sync with opendbc acceptance_probe.py
-GAP_ACCEL = 0.0    # m/s^2, every probe frame but the one under test
-DIP_ACCEL = -0.3   # m/s^2, the frame under test: a gentle braking dip
-HOLD_FRAMES = 4    # identical copies of the frame under test
-GAP_FRAMES = 25    # clean monotonic frames before each test
-# test name by (marked counter - counter of the frame right before the marked run) % 16; checksum shares 1
-TESTS = ("control", "checksum", "reappear", "repeat", "window", "skip")
-DELTA_TESTS = {1: "control", 15: "reappear", 0: "repeat", 14: "window", 2: "skip"}
 
-ACCEL_TOL = 0.02          # m/s^2 a decoded frame may stray from GAP_ACCEL / DIP_ACCEL (packing is 1/1024 m/s^2)
-DIP_THRESH = 0.1          # m/s^2 ACCEL_REQUEST must drop below its baseline to count as accepted
-VERDICT_WINDOW_NS = 250_000_000  # look this long after the marked run starts (~12 CRZ_EVENTS samples)
+def load_probe(path: Path = PROBE_PATH):
+  """acceptance_probe.py by path: it is pure, and the opendbc package import pulls in capnp"""
+  spec = importlib.util.spec_from_file_location("mazda_acceptance_probe", path)
+  mod = importlib.util.module_from_spec(spec)
+  sys.modules[spec.name] = mod
+  spec.loader.exec_module(mod)
+  return mod
+
+
+ap = load_probe()
+
+
+def accel_raw(accel: float) -> int:
+  return round((accel + 4.0) * 1024)
 
 
 def moto_be(dat: bytes, start_bit: int, length: int) -> int:
@@ -70,9 +91,11 @@ def crz_info_inverted_sum(dat: bytes) -> int:
 
 
 def decode_crz_info(dat: bytes) -> dict:
+  raw = moto_be(dat, 17, 13)
   return {
     "counter": dat[6] & 0x0F,
-    "accel": round(moto_be(dat, 17, 13) / 1024.0 - 4.0, 4),
+    "raw": raw,
+    "accel": round(raw / 1024.0 - 4.0, 4),
     "engaged": bool(dat[4] & 0x02),
     "chk_ok": dat[7] == crz_info_inverted_sum(dat),
   }
@@ -127,149 +150,310 @@ def read_route(msgs):
         yield kind, msg.logMonoTime, c.address, c.src, bytes(c.dat)
 
 
-def collect(frames):
-  """Our injected CRZ_INFO come from sendcan (or 'can' in a bus dump without sends); the PCM's CRZ_EVENTS from can."""
-  sent_tx, sent_rx, echoes = [], [], []
+@dataclass(frozen=True)
+class Sent:
+  """A CRZ_INFO frame on bus 0. Frames of one sendcan msg share a batch and went out back to back, in `order`"""
+  t: int
+  batch: int
+  order: int
+  counter: int
+  raw: int
+  chk_ok: bool
+
+  @property
+  def accel(self) -> float:
+    return self.raw / 1024.0 - 4.0
+
+  @property
+  def key(self) -> tuple[int, int, bool]:
+    return self.counter, self.raw, self.chk_ok
+
+
+@dataclass
+class Log:
+  sent: list[Sent]                 # openpilot's CRZ_INFO on bus 0, in send order
+  radar: list[Sent]                # the stock radar's own CRZ_INFO on bus 0, if it talked
+  echoes: list[tuple[int, float]]  # (t, ACCEL_REQUEST)
+  tx: list[Sent]                   # the panda's echoes of the CRZ_INFO it sent on bus 0, in the order they went out
+
+
+def collect(frames) -> Log:
+  """openpilot's CRZ_INFO come from sendcan (or 'can' bus 0 in a bus dump without sends), the radar's from 'can' bus 0,
+  the PCM's CRZ_EVENTS from 'can' bus 0 and the panda's echoes from 'can' bus 128"""
+  sent, rx0, tx, echoes = [], [], [], []
+  batch, order, last_t = -1, 0, None
   for kind, nanos, addr, bus, dat in frames:
-    if bus != 0 or len(dat) != 8:
+    if len(dat) != 8:
       continue
-    if addr == CRZ_INFO and kind == "sendcan":
-      sent_tx.append((nanos, decode_crz_info(dat)))
-    elif addr == CRZ_INFO and kind == "can":
-      sent_rx.append((nanos, decode_crz_info(dat)))
-    elif addr == CRZ_EVENTS and kind == "can":
-      echoes.append((nanos, decode_crz_events(dat)))
-  return (sent_tx or sent_rx), echoes
+    if addr == CRZ_INFO:
+      d = decode_crz_info(dat)
+      if kind == "sendcan" and bus == 0:
+        if nanos != last_t:
+          batch, order, last_t = batch + 1, 0, nanos
+        sent.append(Sent(nanos, batch, order, d["counter"], d["raw"], d["chk_ok"]))
+        order += 1
+      elif kind == "can" and bus == 0:
+        rx0.append(Sent(nanos, -1, 0, d["counter"], d["raw"], d["chk_ok"]))
+      elif kind == "can" and bus == TX_ECHO_BUS:
+        tx.append(Sent(nanos, -1, 0, d["counter"], d["raw"], d["chk_ok"]))
+    elif addr == CRZ_EVENTS and kind == "can" and bus == 0:
+      echoes.append((nanos, decode_crz_events(dat)["accel_request"]))
+
+  if not sent:
+    # a bus dump without openpilot's sends: what's on bus 0 is all there is
+    sent, rx0 = [Sent(f.t, i, 0, f.counter, f.raw, f.chk_ok) for i, f in enumerate(rx0)], []
+  base = (sent[-1].batch + 1) if sent else 0
+  radar = [Sent(f.t, base + i, 0, f.counter, f.raw, f.chk_ok) for i, f in enumerate(rx0)]
+  sent.sort(key=lambda s: (s.t, s.batch, s.order))
+  radar.sort(key=lambda s: s.t)
+  tx.sort(key=lambda s: s.t)
+  echoes.sort()
+  return Log(sent, radar, echoes, tx)
 
 
-def _is(accel: float, target: float) -> bool:
-  return abs(accel - target) < ACCEL_TOL
+# ***** the tests in the log *****
+
+@dataclass
+class Occurrence:
+  index: int              # into ap.TESTS
+  name: str
+  last: int               # L, the tag's counter
+  t_tag: int
+  t_start: int | None     # the test's first frame
+  complete: bool          # every frame of the test went out
+  frames: list[Sent] = field(default_factory=list)
+  observed: str = "cut"   # "dip", "flat", "no echo" or "cut"
+  baseline: float | None = None
+  minimum: float | None = None
+  tx_check: str = ""      # pairs: "ok", "order", "split" or "missing"
+
+  @property
+  def judged(self) -> bool:
+    return self.observed in ("dip", "flat")
 
 
-def marked_runs(sent):
-  """The probe's frames under test: maximal runs of >= 2 consecutive DIP_ACCEL frames with one counter, right after a
-  GAP_ACCEL frame. Ordinary openpilot frames never repeat a counter, so its braking is never mistaken for one.
-  Returns (prev, run) pairs, prev being the (t, info) of the frame just before the run."""
-  out, i, n = [], 0, len(sent)
-  while i < n:
-    info = sent[i][1]
-    if not (i > 0 and _is(info["accel"], DIP_ACCEL) and _is(sent[i - 1][1]["accel"], GAP_ACCEL)):
-      i += 1
-      continue
-    j = i
-    while j < n and _is(sent[j][1]["accel"], DIP_ACCEL) and sent[j][1]["counter"] == info["counter"]:
-      j += 1
-    if 2 <= j - i <= HOLD_FRAMES + 1:
-      out.append((sent[i - 1], sent[i:j]))
-    i = j
+def _batches(sent: list[Sent]) -> list[tuple[int, list[Sent]]]:
+  out: list[tuple[int, list[Sent]]] = []
+  for s in sent:
+    if out and out[-1][1][0].batch == s.batch:
+      out[-1][1].append(s)
+    else:
+      out.append((s.t, [s]))
   return out
 
 
-def classify(prev_counter: int, marked_counter: int, chk_ok: bool) -> tuple[str, int]:
-  delta = (marked_counter - prev_counter) % 16
-  if delta == 1 and not chk_ok:
-    return "checksum", delta
-  if not chk_ok:
-    return "unknown", delta
-  return DELTA_TESTS.get(delta, "unknown"), delta
+def tag_index(s: Sent) -> int | None:
+  i = GAP_RAW - s.raw - 1
+  return i if s.chk_ok and 0 <= i < len(ap.TESTS) else None
 
 
-def verdict(start_ns: int, echoes) -> tuple[str, float | None, float | None]:
-  """ACCEPTED if ACCEL_REQUEST dips DIP_THRESH below its value at the run's start within the window, else rejected."""
-  baseline = None
-  window = []
-  for t, e in echoes:
-    if t <= start_ns:
-      baseline = e["accel_request"]
-    elif t <= start_ns + VERDICT_WINDOW_NS:
-      window.append(e["accel_request"])
-    else:
-      break
-  if baseline is None or not window:
-    return "no echo", baseline, None
-  low = min(window)
-  return ("ACCEPTED" if low <= baseline - DIP_THRESH else "rejected"), baseline, low
+def find_tests(sent: list[Sent]) -> list[Occurrence]:
+  """Every probe test in the log: a tag right after a gap frame one counter behind, then frames matching the test.
+  A stop-hold frame (raw 4095) looks like the first tag, so a candidate only counts if its test's first slot follows"""
+  batches = _batches(sent)
+  out = []
+  for bi in range(1, len(batches)):
+    t_tag, fs = batches[bi]
+    i = tag_index(fs[0]) if len(fs) == 1 else None
+    if i is None:
+      continue
+    tag = fs[0]
+    prev = batches[bi - 1][1]
+    if not (len(prev) == 1 and prev[0].raw == GAP_RAW and prev[0].chk_ok and prev[0].counter == (tag.counter - 1) % 16):
+      continue
+    name, slots = ap.TESTS[i]
+    expect = [[((tag.counter + o) % 16, accel_raw(a), not bad) for o, a, bad in slot] for slot in slots if slot]
+    got = batches[bi + 1:bi + 1 + len(expect)]
+    matched = 0
+    for want, (_, bfs) in zip(expect, got, strict=False):
+      if [s.key for s in bfs] != want:
+        break
+      matched += 1
+    if matched == 0:
+      continue
+    frames = [s for _, bfs in got[:matched] for s in bfs]
+    out.append(Occurrence(i, name, tag.counter, t_tag, got[0][0], matched == len(expect), frames))
+  return out
 
 
-INTERPRETATION = {
-  "control": ("must be ACCEPTED every time: the read works",
-              "REJECTED: the read itself is failing, trust nothing below"),
-  "checksum": ("ACCEPTED: the PCM does not check the CRZ_INFO checksum",
-               "rejected: the checksum is gated, so ours (accepted on control) is right"),
-  "reappear": ("ACCEPTED: a stale lower counter gets back in, so jumping ahead does not outrun the radar",
-               "rejected: a lower counter after a higher one is dropped"),
-  "repeat": ("ACCEPTED: an exact repeat of the last counter is taken",
-             "rejected: exact repeats of the last accepted counter are dropped"),
-  "window": ("ACCEPTED: the PCM remembers only the last counter or two",
-             "rejected: the PCM remembers at least four counters back"),
-  "skip": ("ACCEPTED: no strict +1 increment is required",
-           "rejected: the PCM requires each counter to be +1"),
+def judge(occ: Occurrence, echoes: list[tuple[int, float]], thresh: float = ap.DIP_THRESH) -> None:
+  """Observed verdict: did ACCEL_REQUEST dip thresh below its value at the test's first frame within WINDOW_NS"""
+  if not occ.complete:
+    occ.observed = "cut"
+    return
+  times = [t for t, _ in echoes]
+  j = bisect.bisect_right(times, occ.t_start)
+  k = bisect.bisect_right(times, occ.t_start + WINDOW_NS)
+  if j == 0 or k <= j:
+    occ.observed = "no echo"
+    return
+  occ.baseline = echoes[j - 1][1]
+  occ.minimum = min(a for _, a in echoes[j:k])
+  occ.observed = "dip" if occ.minimum <= occ.baseline - thresh else "flat"
+
+
+def check_pair_order(occ: Occurrence, tx: list[Sent]) -> None:
+  """For a pair: did the panda's echoes show its two frames going out in send order (and, sent in one control frame,
+  with nothing between them)"""
+  slots = ap.TESTS[occ.index][1]
+  firsts = [f for slot in slots[:2] for f in slot][:2]
+  a, b = (((occ.last + o) % 16, accel_raw(acc), not bad) for o, acc, bad in firsts)
+  same_batch = len(slots[0]) == 2
+  times = [s.t for s in tx]
+  lo = bisect.bisect_left(times, occ.t_start)
+  hi = bisect.bisect_right(times, occ.t_start + PAIR_ECHO_NS)
+  window = [s.key for s in tx[lo:hi]]
+  ia = next((n for n, key in enumerate(window) if key == a), None)
+  ib = next((n for n, key in enumerate(window) if key == b and (ia is None or n > ia)), None)
+  if ia is None or ib is None:
+    first_b = next((n for n, key in enumerate(window) if key == b), None)
+    occ.tx_check = "order" if (first_b is not None and ia is not None and first_b < ia) else "missing"
+  elif same_batch and ib != ia + 1:
+    occ.tx_check = "split"
+  else:
+    occ.tx_check = "ok"
+
+
+def is_pair(name: str) -> bool:
+  return name.startswith(("same ", "diff "))
+
+
+@dataclass
+class Result:
+  log: Log
+  occurrences: list[Occurrence]
+  predictions: dict[str, list[float]]  # model -> P(dip) per judged occurrence, in order
+  ranking: list[tuple[str, float]]     # (model, log-likelihood), best first
+
+
+def analyze(log: Log) -> Result:
+  occs = find_tests(log.sent)
+  for o in occs:
+    judge(o, log.echoes)
+    if o.complete and is_pair(o.name):
+      check_pair_order(o, log.tx)
+  judged = [o for o in occs if o.judged]
+  frames = [Frame(s.t, s.batch, s.order, s.counter, s.accel, s.chk_ok, "op") for s in log.sent]
+  frames += [Frame(s.t, s.batch, s.order, s.counter, s.accel, s.chk_ok, "radar") for s in log.radar]
+  windows = [(o.t_start, o.t_start + WINDOW_NS) for o in judged]
+  predictions = predict_all(frames, windows, thresh=ap.DIP_THRESH) if judged else {}
+  ranking = rank(predictions, [o.observed == "dip" for o in judged]) if judged else []
+  return Result(log, occs, predictions, ranking)
+
+
+# ***** the report *****
+
+RULE_MEANING = {
+  "differs": "a frame is dropped only when its counter repeats the last accepted one",
+  "e2e1": "only a counter exactly one past the last accepted is taken (strict +1)",
+  "e2e7": "a counter 1 to 7 past the last accepted is taken; a repeat or a step back is dropped",
+}
+BEHAVIOR_MEANING = {
+  "event": "every frame is checked as it arrives, so a later frame repeating the counter is dropped even within one PCM "
+           "cycle: a race copy carrying last+1 wins if it lands after the radar's frame and before the radar's next",
+  "latest": "only the last frame before each PCM tick counts: a race copy has to be the last frame before every tick",
+  "first": "only the first frame after each PCM tick counts: a race copy has to reach the PCM before the radar's frame "
+           "in every tick",
 }
 
 
-def report(runs, echoes) -> None:
-  print(f"\n{len(runs)} marked frames\n")
-  print(f"  {'test':<9} {'delta':>5} {'chk':>4} {'base':>7} {'min':>7}  verdict")
-  tally = {name: [0, 0] for name in (*TESTS, "unknown")}
-  for prev, run in runs:
-    t0, info = run[0]
-    name, delta = classify(prev[1]["counter"], info["counter"], info["chk_ok"])
-    v, base, low = verdict(t0, echoes)
-    if v != "no echo":
-      tally[name][1] += 1
-      tally[name][0] += v == "ACCEPTED"
-    base_s = f"{base:7.3f}" if base is not None else "     --"
-    low_s = f"{low:7.3f}" if low is not None else "     --"
-    print(f"  {name:<9} {delta:>5} {'ok' if info['chk_ok'] else 'BAD':>4} {base_s} {low_s}  {v}")
+def _step_label(name: str) -> str | None:
+  m = re.fullmatch(r"step([+-]\d+)", name)
+  return m.group(1) if m else None
 
-  print("\naccepted / judged, by test:")
-  for name in (*TESTS, "unknown"):
-    acc, tot = tally[name]
-    if tot or name != "unknown":
-      print(f"  {name:<9} {acc:>4} / {tot:<4}")
 
-  acc, tot = tally["control"]
-  print()
-  if tot == 0:
-    print("WARNING: no positive-control frame was judged; the read is unverified and no test below can be trusted.")
-  elif acc < tot:
-    print(f"WARNING: the positive control was accepted only {acc} of {tot} times. The read is unreliable, so the other "
-          "tests cannot be trusted (a flat dip there may mean the read missed it, not that the PCM rejected it).")
+def report(res: Result) -> None:
+  log, occs = res.log, res.occurrences
+  print(f"bus 0: {len(log.sent)} CRZ_INFO sent, {len(log.radar)} from the radar, {len(log.echoes)} CRZ_EVENTS, "
+        f"{len(log.tx)} panda echoes")
+  judged = [o for o in occs if o.judged]
+  print(f"probe tests: {len(occs)} found, {len(judged)} judged, {sum(o.observed == 'cut' for o in occs)} cut, "
+        f"{sum(o.observed == 'no echo' for o in occs)} without echo")
+  if not occs:
+    print("no probe tests found (did the probe run while owned and stopped, on this probe version?)")
+    return
+
+  by_name: dict[str, list[Occurrence]] = {}
+  for o in occs:
+    by_name.setdefault(o.name, []).append(o)
+  print(f"\n  {'test':<18} {'judged':>6} {'dipped':>6} {'cut':>4} {'rate':>5}")
+  for name in ap.TEST_NAMES:
+    os_ = by_name.get(name, [])
+    j = [o for o in os_ if o.judged]
+    dips = sum(o.observed == "dip" for o in j)
+    rate = f"{dips / len(j):.2f}" if j else "  -"
+    print(f"  {name:<18} {len(j):>6} {dips:>6} {sum(o.observed == 'cut' for o in os_):>4} {rate:>5}")
+
+  steps = sorted((int(lbl), name) for name in ap.TEST_NAMES if (lbl := _step_label(name)) is not None)
+  marks = []
+  for d, name in steps:
+    j = [o for o in by_name.get(name, []) if o.judged]
+    marks.append("?" if not j else "+" if sum(o.observed == "dip" for o in j) * 2 >= len(j) else ".")
+  print("\nstep sweep, L+d (+ mostly dipped, . mostly flat, ? none judged):")
+  print("  " + " ".join(f"{d:+d}".rjust(3) for d, _ in steps))
+  print("  " + " ".join(m.rjust(3) for m in marks))
+
+  pairs = [o for o in occs if o.tx_check]
+  if pairs:
+    counts = {k: sum(o.tx_check == k for o in pairs) for k in ("ok", "order", "split", "missing")}
+    print("\npair send order, from the panda's echoes: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    if counts["order"] or counts["split"]:
+      print("  !! some pairs did not go out as sent: those tests don't test what their name says")
+
+  control = [o for o in by_name.get("step+1", []) if o.judged]
+  if not control:
+    print("\n!! the control (step+1) was never judged: nothing here can be trusted yet")
+  elif any(o.observed != "dip" for o in control):
+    print(f"\n!! the control (step+1) dipped only {sum(o.observed == 'dip' for o in control)} of {len(control)} times: "
+          "the read is unreliable, and so is everything below")
   else:
-    print("Positive control accepted every time: the read works.")
+    print(f"\ncontrol (step+1) dipped every time ({len(control)}): the read works")
 
-  print("\nwhat it means:")
-  for name in TESTS:
-    acc, tot = tally[name]
-    if not tot:
+  if not res.ranking:
+    return
+  print(f"\ntwin model ranking, log-likelihood of the {len(judged)} judged tests (higher is better):")
+  for n, (model, ll) in enumerate(res.ranking[:5], 1):
+    print(f"  {n}. {model:<18} {ll:9.2f}")
+  top = [m for m, _ in res.ranking[:3]]
+  print("\nobserved dip rate vs the twin's P(dip), top models:")
+  print(f"  {'test':<18} {'obs':>5} " + " ".join(f"{m:>16}" for m in top))
+  index = {id(o): n for n, o in enumerate(judged)}
+  for name in ap.TEST_NAMES:
+    j = [o for o in by_name.get(name, []) if o.judged]
+    if not j:
       continue
-    yes, no = INTERPRETATION[name]
-    state = "mixed" if 0 < acc < tot else ("yes" if acc == tot else "no")
-    text = yes if state == "yes" else no if state == "no" else f"mixed ({acc}/{tot} accepted): {yes}; but not always"
-    print(f"  {name:<9} {text}")
+    obs = sum(o.observed == "dip" for o in j) / len(j)
+    preds = [sum(res.predictions[m][index[id(o)]] for o in j) / len(j) for m in top]
+    print(f"  {name:<18} {obs:5.2f} " + " ".join(f"{p:16.2f}" for p in preds))
+
+  best, ll = res.ranking[0]
+  behavior, rule = best.split("+")
+  margin = ll - res.ranking[1][1] if len(res.ranking) > 1 else float("inf")
+  print(f"\nbest fit: {best} (ahead of the next by {margin:.1f} log-likelihood"
+        f"{', not decisive: run more rounds' if margin < 2 else ''})")
+  print(f"  rule: {RULE_MEANING[rule]}")
+  print(f"  behavior: {BEHAVIOR_MEANING[re.sub(r'[0-9]+$', '', behavior)]}"
+        + (f" (tick {behavior[-2:]} ms)" if behavior != "event" else ""))
 
 
 def main():
-  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  ap.add_argument("log", nargs="?", help="raw CAN text dump")
-  ap.add_argument("--route", help="logreader route, or a local route/segment path or rlog file, instead of a dump")
-  args = ap.parse_args()
+  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument("log", nargs="?", help="raw CAN text dump")
+  parser.add_argument("--route", help="logreader route, or a local route/segment path or rlog file, instead of a dump")
+  args = parser.parse_args()
   if not args.log and not args.route:
-    ap.error("give a dump path or --route")
+    parser.error("give a dump path or --route")
   if args.route:
     from openpilot.tools.lib.logreader import LogReader
     files = local_rlogs(args.route)
     frames = read_route(LogReader(files if files else args.route, lazy=True))
   else:
     frames = read_dump(args.log)
-  sent, echoes = collect(frames)
-  print(f"bus 0: {len(sent)} CRZ_INFO, {len(echoes)} CRZ_EVENTS")
-  if not sent:
+  log = collect(frames)
+  if not log.sent:
     print("no CRZ_INFO on bus 0 (did the probe run while owned?)")
     return 1
-  sent.sort(key=lambda x: x[0])
-  echoes.sort(key=lambda x: x[0])
-  report(marked_runs(sent), echoes)
+  report(analyze(log))
   return 0
 
 
