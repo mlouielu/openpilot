@@ -121,6 +121,9 @@ _verdict_seen = 0              # the verdict count last drawn
 _verdict_t = float('-inf')     # when it changed
 
 
+SHADOW_SHARE_LOW = 0.8  # under it the banner turns red: the radar's own frames get through often
+
+
 def draw_shadow_status(rect: rl.Rectangle) -> None:
   """A top-center banner while the radar shadow switch is on: dim when armed (the stock radar drives alone), bright
   while openpilot's acceleration goes out behind the radar's frames, amber while the radar's hard braking has priority"""
@@ -134,6 +137,13 @@ def draw_shadow_status(rect: rl.Rectangle) -> None:
     text, color = "OP ACC + RADAR", SOURCE_COLORS['shadow']
   else:
     text, color = "radar shadow armed", (210, 210, 130)
+  # whose command the PCM followed over the last second, from its own ACCEL_REQUEST: the part that was openpilot's.
+  # "PCM ?" while it can't be told: the two commands agree, or the car is stopped
+  share = stock_acc.radarShadowPcmShare
+  if active:
+    text += f"  PCM {round(share * 100)}%" if share >= 0 else "  PCM ?"
+    if 0 <= share < SHADOW_SHARE_LOW:
+      color = VERDICT_RED
   font = gui_app.font(FontWeight.BOLD if active else FontWeight.MEDIUM)
   size = measure_text_cached(font, text, ACCEPTANCE_FONT_SIZE)
   pad = SOURCE_PAD * 2
