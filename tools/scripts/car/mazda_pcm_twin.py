@@ -57,6 +57,12 @@ RULES: dict[str, Callable[[int], bool]] = {
 # behavior -> (which frame of a tick, tick period in ns); event checks every frame
 BEHAVIORS: dict[str, tuple[str, int] | None] = {
   "event": None,
+  # faster than the 50 Hz frames: a receive buffer (one CAN mailbox per id) the PCM reads every 5 or 10 ms, so a frame
+  # overwrites one that arrived since the last read, but frames 10 ms apart are both read (drive 0000005d)
+  "latest5": ("latest", 5_000_000),
+  "latest10": ("latest", 10_000_000),
+  "first5": ("first", 5_000_000),
+  "first10": ("first", 10_000_000),
   "latest20": ("latest", 20_000_000),
   "latest40": ("latest", 40_000_000),
   "first20": ("first", 20_000_000),
@@ -100,6 +106,8 @@ def run(frames: Sequence[Frame], m: Model, phase_ns: int, slew: float = SLEW, en
     return [], []
   sampled = BEHAVIORS[m.behavior]
   pick, period = sampled if sampled is not None else (None, 0)
+  # the clock steps at the tick when it is faster than the output (5 or 10 ms); the output still steps every 20 ms
+  step = min(period, OUT_PERIOD_NS) if pick is not None else OUT_PERIOD_NS
   end = end_ns if end_ns is not None else frames[-1].t + 15 * OUT_PERIOD_NS
   t = phase_ns + math.ceil((frames[0].t - phase_ns) / OUT_PERIOD_NS) * OUT_PERIOD_NS
   last: int | None = None
@@ -123,10 +131,11 @@ def run(frames: Sequence[Frame], m: Model, phase_ns: int, slew: float = SLEW, en
         pending.clear()
         if m.accepts(last, f):
           last, target = f.counter, f.accel
-    out += max(-slew, min(slew, target - out))
-    times.append(t)
-    outs.append(out)
-    t += OUT_PERIOD_NS
+    if (t - phase_ns) % OUT_PERIOD_NS == 0:
+      out += max(-slew, min(slew, target - out))
+      times.append(t)
+      outs.append(out)
+    t += step
   return times, outs
 
 

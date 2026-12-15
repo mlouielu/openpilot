@@ -78,6 +78,16 @@ class TestPairs(unittest.TestCase):
                for t in ("same dip1st 10ms", "same dip2nd 10ms", "diff dip1st 10ms", "diff dip2nd 10ms")]
     self.assertTrue(any(0 < p < 1 for p in sampled))
 
+  def test_fast_mailbox_matches_drive_5d(self):
+    # what drive 0000005d showed: back to back, the later frame wins (it overwrites the earlier one before the PCM
+    # reads it); 10 ms apart, both are read, so the second only counts if its counter differs
+    for behavior in ("latest5", "latest10"):
+      same_tick = tuple(self.p(f"{behavior}+differs", t) for t in ("same dip1st", "same dip2nd", "diff dip1st", "diff dip2nd"))
+      spaced = tuple(self.p(f"{behavior}+differs", t) for t in ("same dip1st 10ms", "same dip2nd 10ms", "diff dip1st 10ms",
+                                                                "diff dip2nd 10ms"))
+      self.assertEqual((0, 1, 0, 1), same_tick, behavior)
+      self.assertEqual((1, 0, 0, 1), spaced, behavior)
+
 
 class TestRules(unittest.TestCase):
   def test_counter_rules(self):
@@ -133,7 +143,7 @@ class TestSelection(unittest.TestCase):
       self.assertAlmostEqual(best, dict(ranking)[name], msg=f"{name} not best: {ranking[:3]}")
 
   def test_models(self):
-    self.assertEqual(15, len(MODELS))
+    self.assertEqual(27, len(MODELS))  # 9 behaviors x 3 rules
 
 
 if __name__ == "__main__":

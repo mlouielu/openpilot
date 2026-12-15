@@ -433,7 +433,7 @@ def report(res: Result) -> None:
         f"{', not decisive: run more rounds' if margin < 2 else ''})")
   print(f"  rule: {RULE_MEANING[rule]}")
   print(f"  behavior: {BEHAVIOR_MEANING[re.sub(r'[0-9]+$', '', behavior)]}"
-        + (f" (tick {behavior[-2:]} ms)" if behavior != "event" else ""))
+        + (f" (tick {re.search(r'[0-9]+$', behavior).group()} ms)" if behavior != "event" else ""))
 
 
 def main():
