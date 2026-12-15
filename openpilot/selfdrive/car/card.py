@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
-from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong, MazdaRadarProbe
+from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong, MazdaRadarProbe, MazdaStockAccMode
 
 REPLAY = "REPLAY" in os.environ
 
@@ -160,6 +160,7 @@ class Car:
     self.mazda_fuel = MazdaFuel(self.CP)
     self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
     self.mazda_probe = MazdaRadarProbe(self.CP, self.params)
+    self.mazda_stock_acc = MazdaStockAccMode(self.CP, self.params)
     self.radar_owned = False
     self.mazda_long_apply(self.CS_prev)
 
@@ -219,6 +220,8 @@ class Car:
       # probing the PCM needs the radar driving: it keeps (or gets back) the bus while the switch is set
       probe = self.mazda_probe.on()
       self.CI.CC.radar_probe_enabled = probe
+      # stock+OP: while the radar has the bus and its MRCC is engaged, openpilot's acceleration goes out behind its frames
+      self.CI.CC.radar_shadow_enabled = self.mazda_stock_acc.stock_op()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
@@ -268,6 +271,12 @@ class Car:
       sa_send.stockAcc.followBars = self.mazda_long.bars
       sa_send.stockAcc.slowHint = self.mazda_long.slow_hint
       sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
+      shadow = getattr(self.CI.CC, "shadow", None)  # getattr: an opendbc without it must not crash card
+      sa_send.stockAcc.radarShadowArmed = self.mazda_stock_acc.stock_op() and shadow is not None
+      sa_send.stockAcc.radarShadow = bool(getattr(shadow, "active", False))
+      sa_send.stockAcc.radarShadowPriority = bool(getattr(shadow, "radar_priority", False))
+      share = getattr(shadow, "pcm_share", None)
+      sa_send.stockAcc.radarShadowPcmShare = -1. if share is None else share
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

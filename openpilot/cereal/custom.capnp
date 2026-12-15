@@ -25,6 +25,10 @@ struct StockAcc @0xaedffd8f31e7b55d {
   followBars @6 :UInt8;  # openpilot longitudinal's distance bars there, 1 to 4
   slowHint @7 :SlowHint;  # the driver's hint to slow down, RES while openpilot drives
   slowHintLeft @8 :Float32;  # s of the glide left, 0 otherwise
+  radarShadowArmed @9 :Bool;  # stock+OP is switched on: openpilot's acceleration may go out behind the live radar's frames
+  radarShadow @10 :Bool;  # it does now: the stock radar is alive, its MRCC engaged, and openpilot sets the acceleration
+  radarShadowPriority @11 :Bool;  # the radar is braking hard: its command goes out unless openpilot's brakes more
+  radarShadowPcmShare @12 :Float32;  # of the PCM's last second of ACCEL_REQUEST, the part that followed openpilot's copy, 0 to 1; -1 when it can't be told (the two commands agree, or stopped)
 
   enum SlowHint {
     none @0;

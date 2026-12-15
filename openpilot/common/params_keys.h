@@ -92,6 +92,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaLongMode", {PERSISTENT, INT, "0"}},
     {"MazdaPlanBrake", {PERSISTENT, INT, "0"}},
     {"MazdaRadarProbe", {PERSISTENT, BOOL, "0"}},
+    {"MazdaStockAccMode", {PERSISTENT, INT, "1"}},
     {"NavigationEnabled", {PERSISTENT, BOOL, "0"}},
     {"NavDestination", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"NetworkMetered", {PERSISTENT, BOOL}},

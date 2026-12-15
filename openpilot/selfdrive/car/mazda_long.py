@@ -224,6 +224,31 @@ class MazdaLongMode:
     return self._mode
 
 
+STOCK_ACC_STOCK, STOCK_ACC_OP = 0, 1
+
+
+class MazdaStockAccMode:
+  """MazdaStockAccMode, the setting of who sets the acceleration while the stock radar has the bus and the driver's MRCC
+  is engaged: 0 stock only, 1 stock+OP (opendbc radar_shadow.py: a copy with openpilot's acceleration follows each of
+  the radar's CRZ_INFO frames, and the radar's hard braking keeps priority). False off the Mazda"""
+  MODES = 2
+
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._on = False
+    self._read_t = float('-inf')
+
+  def stock_op(self) -> bool:
+    if not self.enabled:
+      return False
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      self._on = self._params.get("MazdaStockAccMode", return_default=True) == STOCK_ACC_OP
+    return self._on
+
+
 class MazdaRadarProbe:
   """MazdaRadarProbe, developer only: probe the PCM's counter rule on CRZ_INFO with copies of the stock radar's frames
   (opendbc radar_probe.py). While set the radar keeps the bus, the driver's MRCC drives, and the route's log holds
