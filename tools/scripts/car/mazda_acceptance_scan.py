@@ -144,18 +144,33 @@ def pair(sent, echoes):
   return out
 
 
+RUNG_GRID = 0.1   # acceptance_probe.ACCEL_RUNG: the staircase step; every burst frame lands on this grid
+GRID_TOL = 0.02   # m/s^2 a burst frame may stray from the grid (packing is 1/1024 m/s^2)
+GAP_TOL = 0.02    # m/s^2 within which a frame counts as the GAP_ACCEL (0) that flanks every burst
+MAX_BURST = 8     # the longest test (waveform); a longer on-grid run is not the probe
+
+
+def _on_grid(accel: float) -> bool:
+  """A probe burst frame: a negative staircase rung, close to a multiple of RUNG_GRID."""
+  return accel < -BURST_THRESH and abs(round(accel / RUNG_GRID) * RUNG_GRID - accel) < GRID_TOL
+
+
 def bursts(paired):
-  # the probe's gap frames send GAP_ACCEL (0); every burst frame sends a negative braking rung, so a burst is a
-  # run of negative-accel frames. Positive values (e.g. the radar's 3.998 standby) are never ours
-  cur, groups = [], []
-  for row in paired:
-    if row[1]["accel"] < -BURST_THRESH:
-      cur.append(row)
-    elif cur:
-      groups.append(cur)
-      cur = []
-  if cur:
-    groups.append(cur)
+  # The probe flanks every burst with a 1 s gap of GAP_ACCEL (0) and steps the accel on RUNG_GRID, so a burst is a
+  # short run of on-grid negative frames right after a gap frame. That is what tells the probe's frames apart from
+  # openpilot's ordinary braking, whose accels are not on the grid and are not preceded by an exact-zero gap. Without
+  # this, a drive's normal braking frames group into long runs that match no test and read as "unknown".
+  groups, i, n = [], 0, len(paired)
+  while i < n:
+    prev_gap = i > 0 and abs(paired[i - 1][1]["accel"]) < GAP_TOL  # an explicit gap frame must precede a burst
+    if prev_gap and _on_grid(paired[i][1]["accel"]):
+      run = []
+      while i < n and _on_grid(paired[i][1]["accel"]) and len(run) < MAX_BURST:
+        run.append(paired[i])
+        i += 1
+      groups.append(run)
+    else:
+      i += 1
   return groups
 
 

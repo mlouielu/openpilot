@@ -90,6 +90,18 @@ class TestScoring(unittest.TestCase):
     rows = [row(0.0), row(-0.1), row(-0.2), row(0.0), row(0.0), row(-0.3), row(-0.4)]
     self.assertEqual([2, 2], [len(g) for g in bursts(rows)])
 
+  def test_bursts_ignore_ordinary_braking(self):
+    def row(accel):
+      return (0, {"accel": accel, "counter": 0, "chk_ok": True}, None)
+    # a long run of off-grid braking that is not preceded by an exact-zero gap: not the probe, so no burst
+    rows = [row(-0.23), row(-0.41), row(-0.67), row(-0.88), row(-1.1), row(-0.52)]
+    self.assertEqual([], bursts(rows))
+    # even an on-grid run that is not gap-preceded is rejected
+    self.assertEqual([], bursts([row(-0.5)] + [row(-0.1), row(-0.2), row(-0.3)]))
+    # a gap then a clean on-grid staircase is the one burst, capped at the longest test
+    staircase = [row(-0.1 * (i + 1)) for i in range(8)]
+    self.assertEqual([8], [len(g) for g in bursts([row(0.0)] + staircase + [row(0.0)])])
+
   def test_classify_maps_the_proposed_sequence(self):
     self.assertEqual("counter_reappear", classify([0, 1, 2, 1, 3], False))
     self.assertEqual("counter_repeat", classify([0, 0], False))
