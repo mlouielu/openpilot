@@ -29,6 +29,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
   radarShadow @10 :Bool;  # it does now: the stock radar is alive, its MRCC engaged, and openpilot sets the acceleration
   radarShadowPriority @11 :Bool;  # the radar is braking hard: its command goes out unless openpilot's brakes more
   radarShadowPcmShare @12 :Float32;  # of the PCM's last second of ACCEL_REQUEST, the part that followed openpilot's copy, 0 to 1; -1 when it can't be told (the two commands agree, or stopped)
+  sbsOff @13 :Bool;  # the driver switched the stock collision braking (SBS) off, so stock+OP has none behind it
 
   enum SlowHint {
     none @0;

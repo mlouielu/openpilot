@@ -278,6 +278,7 @@ class Car:
       sa_send.stockAcc.radarShadowPriority = bool(getattr(shadow, "radar_priority", False))
       share = getattr(shadow, "pcm_share", None)
       sa_send.stockAcc.radarShadowPcmShare = -1. if share is None else share
+      sa_send.stockAcc.sbsOff = bool(getattr(self.CI.CS, "sbs_off", False))
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty
