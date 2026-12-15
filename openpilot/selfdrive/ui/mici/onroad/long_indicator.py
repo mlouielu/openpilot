@@ -27,6 +27,7 @@ SOURCE_COLORS = {
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
   'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
+  'acceptance': (255, 80, 255),  # developer: the PCM counter/checksum acceptance probe is injecting on bus 0
 }
 LONG_MODE_MODEL = 1  # MazdaLongMode: 0 the stack (pull or blend), 1 model-led
 PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std', 'plan early', 'plan late')  # by MazdaPlanBrake
@@ -101,18 +102,27 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
+  below = _plan_rect
   # the hint's state while one is armed, whichever source is binding: the glide's seconds left, or the stop
   hint = str(stock_acc.slowHint)
-  if hint == 'none':
-    return
-  text = f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop'
+  if hint != 'none':
+    text = f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop'
+    below = _draw_stacked_label(font, text, rect, below, SOURCE_COLORS['hint'], alpha)
+  # developer: the acceptance probe is injecting on bus 0 (stopped and owning the radar)
+  if stock_acc.acceptanceProbe:
+    _draw_stacked_label(font, 'acceptance', rect, below, SOURCE_COLORS['acceptance'], alpha)
+
+
+def _draw_stacked_label(font, text: str, rect: rl.Rectangle, above: rl.Rectangle, color, alpha: float) -> rl.Rectangle:
+  """A label in the debug stack, below `above`; returns its rect so the next can stack under it"""
   size = measure_text_cached(font, text, PLAN_FONT_SIZE)
   x = rect.x + rect.width - SOURCE_RIGHT - size.x
-  y = _plan_rect.y + _plan_rect.height + PLAN_GAP + SOURCE_PAD / 2
-  hint_rect = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
-  rl.draw_rectangle_rounded(hint_rect, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
-  r, g, b = SOURCE_COLORS['hint']
+  y = above.y + above.height + PLAN_GAP + SOURCE_PAD / 2
+  label = rl.Rectangle(x - SOURCE_PAD, y - SOURCE_PAD / 2, size.x + 2 * SOURCE_PAD, size.y + SOURCE_PAD)
+  rl.draw_rectangle_rounded(label, 0.5, 8, rl.Color(0, 0, 0, round(160 * alpha)))
+  r, g, b = color
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
+  return label
 
 
 class LongIndicator(Widget):

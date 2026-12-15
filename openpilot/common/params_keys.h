@@ -89,6 +89,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LongitudinalPersonality", {PERSISTENT, INT, std::to_string(static_cast<int>(cereal::LongitudinalPersonality::STANDARD))}},
     {"MazdaFollowBars", {PERSISTENT, INT, "4"}},
     {"MazdaLongBlended", {PERSISTENT, BOOL, "0"}},
+    {"MazdaAcceptanceProbe", {PERSISTENT, BOOL, "0"}},
     {"MazdaLongMode", {PERSISTENT, INT, "0"}},
     {"MazdaPlanBrake", {PERSISTENT, INT, "0"}},
     {"MazdaRadarProbe", {PERSISTENT, BOOL, "0"}},

@@ -25,6 +25,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
   followBars @6 :UInt8;  # openpilot longitudinal's distance bars there, 1 to 4
   slowHint @7 :SlowHint;  # the driver's hint to slow down, RES while openpilot drives
   slowHintLeft @8 :Float32;  # s of the glide left, 0 otherwise
+  acceptanceProbe @9 :Bool;  # developer: the PCM counter/checksum acceptance probe is injecting on bus 0 (stopped, owned)
 
   enum SlowHint {
     none @0;
