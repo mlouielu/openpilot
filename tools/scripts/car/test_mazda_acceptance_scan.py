@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -8,6 +10,7 @@ from tools.scripts.car.mazda_acceptance_scan import (
   crz_info_inverted_sum,
   decode_crz_events,
   decode_crz_info,
+  local_rlogs,
   moto_be,
   pair,
   read_route,
@@ -105,6 +108,34 @@ class TestScoring(unittest.TestCase):
     self.assertEqual(1, len(sent))
     self.assertEqual(3, sent[0][1]["counter"])
     self.assertEqual(1, len(echoes))
+
+
+class TestLocalRlogs(unittest.TestCase):
+  def test_route_prefix_sorts_segments_numerically(self):
+    with tempfile.TemporaryDirectory() as d:
+      route = os.path.join(d, "0000004a--c788cbc7e8")
+      for seg in (0, 1, 2, 10):  # created out of numeric order below to prove the sort
+        os.makedirs(f"{route}--{seg}")
+      for seg in (10, 2, 0, 1):
+        open(f"{route}--{seg}/rlog", "w").close()
+      files = local_rlogs(route)
+      self.assertEqual([f"{route}--{seg}/rlog" for seg in (0, 1, 2, 10)], files)
+
+  def test_single_rlog_file(self):
+    with tempfile.TemporaryDirectory() as d:
+      f = os.path.join(d, "rlog.bz2")
+      open(f, "w").close()
+      self.assertEqual([f], local_rlogs(f))
+
+  def test_segment_directory(self):
+    with tempfile.TemporaryDirectory() as d:
+      seg = os.path.join(d, "0000004a--c788cbc7e8--0")
+      os.makedirs(seg)
+      open(f"{seg}/rlog.zst", "w").close()
+      self.assertEqual([f"{seg}/rlog.zst"], local_rlogs(seg))
+
+  def test_not_a_local_path_returns_none(self):
+    self.assertIsNone(local_rlogs("0000004a--c788cbc7e8|2024-01-01--00-00-00"))
 
 
 if __name__ == "__main__":

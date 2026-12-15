@@ -9,12 +9,16 @@ the echo took our value, grouped into the probe's bursts.
 
 The injected frames carry bad counters and checksums on purpose, which opendbc's CANParser would drop, so this
 decodes the raw bytes directly instead. Input is a raw CAN dump (one line "<nanos> <kind> <addr> <bus> <src> <hex>",
-as tools/lib dumps) or, with --route, a logreader route.
+as tools/lib dumps) or, with --route, a logreader route or a local route path.
 
   python3 mazda_acceptance_scan.py drive.txt
   python3 mazda_acceptance_scan.py --route "<route>|<seg>"
+  python3 mazda_acceptance_scan.py --route /tmp/c5/tmp/c4/0000004a--c788cbc7e8
 """
 import argparse
+import glob
+import os
+import re
 import sys
 
 CRZ_INFO = 0x21B
@@ -84,6 +88,25 @@ def read_dump(path: str):
           yield p[1], int(p[0]), int(p[2], 16), int(p[3]), bytes.fromhex(p[5])
         except ValueError:
           continue
+
+
+def local_rlogs(route: str):
+  """The rlog files for a local --route, sorted by segment number, or None when it isn't a local path.
+
+  Accepts a single rlog file, a segment or route directory, or a route prefix whose segment dirs sit beside it
+  (e.g. /tmp/.../0000004a--c788cbc7e8 with 0000004a--c788cbc7e8--0/, --1/, ... each holding rlog[.bz2|.zst])."""
+  if os.path.isfile(route):
+    return [route]
+  pats = [f"{route}--*/rlog*", os.path.join(route, "rlog*"), os.path.join(route, "*", "rlog*")]
+  files = {f for p in pats for f in glob.glob(p) if os.path.isfile(f)}
+  if not files:
+    return None
+
+  def seg_num(f: str) -> int:
+    m = re.search(r"--(\d+)(?:/|$)", os.path.dirname(f) or f)
+    return int(m.group(1)) if m else 0
+
+  return sorted(files, key=lambda f: (seg_num(f), f))
 
 
 def read_route(msgs):
@@ -173,13 +196,14 @@ def report(groups):
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("log", nargs="?", help="raw CAN text dump")
-  ap.add_argument("--route", help="logreader route instead of a dump")
+  ap.add_argument("--route", help="logreader route, or a local route/segment path or rlog file, instead of a dump")
   args = ap.parse_args()
   if not args.log and not args.route:
     ap.error("give a dump path or --route")
   if args.route:
     from openpilot.tools.lib.logreader import LogReader
-    frames = read_route(LogReader(args.route, lazy=True))
+    files = local_rlogs(args.route)
+    frames = read_route(LogReader(files if files else args.route, lazy=True))
   else:
     frames = read_dump(args.log)
   sent, echoes = collect(frames)
