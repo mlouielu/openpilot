@@ -271,6 +271,7 @@ class Car:
       sa_send.stockAcc.slowHint = self.mazda_long.slow_hint
       sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
       sa_send.stockAcc.acceptanceProbe = bool(getattr(self.CI.CC, "acceptance_injecting", False))
+      sa_send.stockAcc.acceptanceProbeArmed = self.mazda_acceptance.on()
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty

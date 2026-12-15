@@ -26,6 +26,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
   slowHint @7 :SlowHint;  # the driver's hint to slow down, RES while openpilot drives
   slowHintLeft @8 :Float32;  # s of the glide left, 0 otherwise
   acceptanceProbe @9 :Bool;  # developer: the PCM counter/checksum acceptance probe is injecting on bus 0 (stopped, owned)
+  acceptanceProbeArmed @10 :Bool;  # developer: the acceptance probe switch is on (may not be injecting yet)
 
   enum SlowHint {
     none @0;

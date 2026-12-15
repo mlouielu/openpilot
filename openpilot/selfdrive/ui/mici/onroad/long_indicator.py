@@ -102,15 +102,34 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
-  below = _plan_rect
   # the hint's state while one is armed, whichever source is binding: the glide's seconds left, or the stop
   hint = str(stock_acc.slowHint)
   if hint != 'none':
     text = f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop'
-    below = _draw_stacked_label(font, text, rect, below, SOURCE_COLORS['hint'], alpha)
-  # developer: the acceptance probe is injecting on bus 0 (stopped and owning the radar)
-  if stock_acc.acceptanceProbe:
-    _draw_stacked_label(font, 'acceptance', rect, below, SOURCE_COLORS['acceptance'], alpha)
+    _draw_stacked_label(font, text, rect, _plan_rect, SOURCE_COLORS['hint'], alpha)
+
+
+ACCEPTANCE_FONT_SIZE = 32
+
+
+def draw_acceptance_status(rect: rl.Rectangle) -> None:
+  """Developer: a top-center banner whenever the acceptance probe switch is on, drawn regardless of who owns the
+  radar, so you can tell armed from injecting even while stock ACC is holding the stop (the probe can't run then,
+  since it needs openpilot to own the radar)"""
+  stock_acc = ui_state.sm['stockAcc']
+  if not (ui_state.started and stock_acc.acceptanceProbeArmed):
+    return
+  injecting = stock_acc.acceptanceProbe
+  text = "ACCEPTANCE ACTIVE" if injecting else "acceptance armed"
+  font = gui_app.font(FontWeight.BOLD if injecting else FontWeight.MEDIUM)
+  size = measure_text_cached(font, text, ACCEPTANCE_FONT_SIZE)
+  x = rect.x + (rect.width - size.x) / 2
+  y = rect.y + 24
+  pad = SOURCE_PAD * 2
+  box = rl.Rectangle(x - pad, y - pad / 2, size.x + 2 * pad, size.y + pad)
+  rl.draw_rectangle_rounded(box, 0.4, 8, rl.Color(0, 0, 0, 190))
+  r, g, b = SOURCE_COLORS['acceptance'] if injecting else (210, 210, 130)
+  rl.draw_text_ex(font, text, rl.Vector2(x, y), ACCEPTANCE_FONT_SIZE, 0, rl.Color(r, g, b, 255))
 
 
 def _draw_stacked_label(font, text: str, rect: rl.Rectangle, above: rl.Rectangle, color, alpha: float) -> rl.Rectangle:
