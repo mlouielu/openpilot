@@ -3,7 +3,22 @@ import sys
 import unittest
 from pathlib import Path
 
-from tools.scripts.car.mazda_pcm_twin import MODELS, Frame, Model, dipped, model, predict, predict_all, rank, run, sort_frames
+from tools.scripts.car.mazda_pcm_twin import (
+  MODELS,
+  Frame,
+  Model,
+  arbitrate_emergency,
+  arbitrate_min,
+  dipped,
+  model,
+  predict,
+  predict_all,
+  radar_trace,
+  rank,
+  run,
+  simulate_race,
+  sort_frames,
+)
 
 MS = 1_000_000
 OFFSET_NS = 3 * MS  # frames off the 2 ms phase grid, as real ones never sit exactly on a PCM tick
@@ -144,6 +159,44 @@ class TestSelection(unittest.TestCase):
 
   def test_models(self):
     self.assertEqual(27, len(MODELS))  # 9 behaviors x 3 rules
+
+
+class TestRace(unittest.TestCase):
+  SEC = 1_000_000_000
+
+  def brake_trace(self):
+    # a radar cruising at -0.05 with a 1 s brake to -3.0 in the middle
+    def accel(t):
+      return -3.0 if self.SEC <= t < 2 * self.SEC else -0.05
+    return radar_trace(4 * self.SEC, accel, jitter_ns=2 * MS)
+
+  def test_min_arbitration_never_underbrakes(self):
+    # openpilot always wanting more braking than the radar: the raced output is never less braking, in or out of emergency
+    radar = radar_trace(3 * self.SEC, -0.5, jitter_ns=2 * MS)
+    r = simulate_race(radar, -2.0, model("latest10+differs"), 500_000, arb=arbitrate_min, emergency_level=-0.2)
+    self.assertLessEqual(r.emergency_lag, 1e-9)
+
+  def test_emergency_braking_is_reached(self):
+    # even with openpilot accelerating, the hard radar brake still comes through under emergency arbitration
+    r = simulate_race(self.brake_trace(), 0.3, model("latest10+differs"), 500_000, arb=arbitrate_emergency(-1.5))
+    self.assertTrue(r.reached_radar_brake)
+    self.assertLessEqual(r.max_raced_brake, -3.0 + 0.08 + 1e-9)
+    self.assertGreater(r.emergency_steps, 0)
+
+  def test_panda_timing_wins_more_than_python(self):
+    radar = self.brake_trace()
+    m = model("latest10+differs")
+    panda = simulate_race(radar, 0.3, m, 500_000, op_jitter_ns=200 * 1000)
+    python = simulate_race(radar, 0.3, m, 16 * MS, op_jitter_ns=200 * 1000)
+    self.assertGreater(panda.win_rate, python.win_rate)
+    self.assertGreater(panda.win_rate, 0.9)
+
+  def test_emergency_arbitration_lets_cruise_through(self):
+    # radar coasting, openpilot wanting to accelerate: openpilot owns the command most of the time
+    radar = radar_trace(3 * self.SEC, -0.05, jitter_ns=2 * MS)
+    r = simulate_race(radar, 0.5, model("latest10+differs"), 500_000, arb=arbitrate_emergency(-1.5))
+    self.assertGreater(r.win_rate, 0.9)
+    self.assertEqual(0, r.emergency_steps)  # the radar never braked hard, so nothing to preserve
 
 
 if __name__ == "__main__":

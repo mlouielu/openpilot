@@ -181,3 +181,153 @@ def log_likelihood(ps: Sequence[float], ys: Sequence[bool]) -> float:
 def rank(predictions: dict[str, list[float]], ys: Sequence[bool]) -> list[tuple[str, float]]:
   """Models by log-likelihood of the observed dips, best first"""
   return sorted(((name, log_likelihood(ps, ys)) for name, ps in predictions.items()), key=lambda x: -x[1])
+
+
+# ***** racing a live radar *****
+# The radar keeps sending CRZ_INFO, so its emergency braking survives. Right after each radar frame the panda sends a
+# copy with the next counter and an arbitrated accel; once the PCM reads that copy, the radar's own next frame repeats
+# the counter and is dropped (the "differs" rule). Arbitration decides the copy's accel from the radar's and openpilot's.
+
+
+def arbitrate_min(radar_accel: float, op_accel: float) -> float:
+  """Always the more negative: openpilot can only ever brake harder than the radar, never less"""
+  return min(radar_accel, op_accel)
+
+
+def arbitrate_emergency(brake_threshold: float = -1.5) -> Callable[[float, float], float]:
+  """openpilot's command passes through, except the radar is let through (the more negative wins) whenever it brakes
+  harder than brake_threshold: ordinary cruise is openpilot's, hard radar braking is never weakened"""
+  def arb(radar_accel: float, op_accel: float) -> float:
+    return min(radar_accel, op_accel) if radar_accel < brake_threshold else op_accel
+  return arb
+
+
+def radar_trace(duration_ns: int, accel, period_ns: int = OUT_PERIOD_NS, start_counter: int = 0,
+                jitter_ns: int = 0, start_ns: int = 0) -> list[Frame]:
+  """A stock-radar CRZ_INFO stream: a frame every period_ns (+/- jitter), counter rising, accel = accel(t) (a callable
+  or a constant). jitter is deterministic from the frame index, so a trace is reproducible"""
+  fn = accel if callable(accel) else (lambda _t: accel)
+  frames, t, c, i = [], start_ns, start_counter % 16, 0
+  while t < start_ns + duration_ns:
+    frames.append(Frame(t, i, 0, c % 16, float(fn(t - start_ns)), True, "radar"))
+    c += 1
+    i += 1
+    wob = ((i * 2654435761) % (2 * jitter_ns + 1)) - jitter_ns if jitter_ns else 0
+    t += period_ns + wob
+  return frames
+
+
+def race_stream(radar: Sequence[Frame], op_accel, arb: Callable[[float, float], float],
+                reaction_ns: int, jitter_ns: int = 0) -> list[Frame]:
+  """The radar's frames plus, reaction_ns after each, a copy with its counter + 1 and the arbitrated accel"""
+  op = op_accel if callable(op_accel) else (lambda _t: op_accel)
+  out = list(radar)
+  for k, rf in enumerate(radar):
+    wob = ((k * 40503) % (2 * jitter_ns + 1)) - jitter_ns if jitter_ns else 0
+    out.append(Frame(rf.t + reaction_ns + wob, rf.batch, 1, (rf.counter + 1) % 16,
+                     arb(rf.accel, float(op(rf.t))), True, "op"))
+  return sort_frames(out)
+
+
+def _run_src(frames: Sequence[Frame], m: Model, phase_ns: int, slew: float, end_ns: int,
+             out0: float = 0.0) -> tuple[list[int], list[float], list[str | None], list[float]]:
+  """run(), but also the source ("op"/"radar") and the target accel that set the current output at each step"""
+  sampled = BEHAVIORS[m.behavior]
+  pick, period = sampled if sampled is not None else (None, 0)
+  step = min(period, OUT_PERIOD_NS) if pick is not None else OUT_PERIOD_NS
+  t = phase_ns + math.ceil((frames[0].t - phase_ns) / OUT_PERIOD_NS) * OUT_PERIOD_NS
+  last: int | None = None
+  target = out = out0
+  src: str | None = None
+  pending: list[Frame] = []
+  times: list[int] = []
+  outs: list[float] = []
+  srcs: list[str | None] = []
+  targets: list[float] = []
+  i, n = 0, len(frames)
+  while t <= end_ns:
+    while i < n and frames[i].t <= t:
+      f = frames[i]
+      i += 1
+      if pick is None:
+        if m.accepts(last, f):
+          last, target, src = f.counter, f.accel, f.source
+      else:
+        pending.append(f)
+    if pick is not None and (t - phase_ns) % period == 0 and pending:
+      f = pending[-1] if pick == "latest" else pending[0]
+      pending.clear()
+      if m.accepts(last, f):
+        last, target, src = f.counter, f.accel, f.source
+    if (t - phase_ns) % OUT_PERIOD_NS == 0:
+      out += max(-slew, min(slew, target - out))
+      times.append(t)
+      outs.append(out)
+      srcs.append(src)
+      targets.append(target)
+    t += step
+  return times, outs, srcs, targets
+
+
+@dataclass
+class RaceResult:
+  win_rate: float          # fraction of output steps whose command came from openpilot
+  emergency_lag: float     # worst (raced out - radar-only out) while the radar COMMANDS emergency braking: extra braking
+                           # delay at onset, because the raced car starts from openpilot's cruise accel. Bounded by how
+                           # much more accel openpilot held than the radar; it is a transient, not a weaker final brake
+  lag_at: int              # ns of that worst step (relative to the trace start), -1 if none
+  emergency_steps: int     # output steps where the radar alone was commanding emergency braking
+  reached_radar_brake: bool  # the raced output reached (within a step) the hardest braking the radar alone did
+  max_raced_brake: float   # the hardest braking the raced output reached (most negative)
+
+
+def simulate_race(radar: Sequence[Frame], op_accel, m: Model, reaction_ns: int,
+                  arb: Callable[[float, float], float] | None = None, op_jitter_ns: int = 0,
+                  emergency_level: float = -1.5, phases: int = PHASES, slew: float = SLEW) -> RaceResult:
+  """Race the radar with counter+1 copies reaction_ns late and report, over the unobservable phases, how often
+  openpilot owns the command, and whether the raced output ever brakes LESS than the radar alone would while the radar
+  is commanding emergency braking (radar target <= emergency_level). Outside emergency openpilot is meant to differ, so
+  that isn't counted. A positive emergency_underbrake is a real safety violation of the arbitration"""
+  arb = arb or arbitrate_emergency()
+  raced = race_stream(radar, op_accel, arb, reaction_ns, op_jitter_ns)
+  end = raced[-1].t + 15 * OUT_PERIOD_NS
+  start = radar[0].t
+  op_steps = total = emergency = 0
+  worst = 0.0
+  worst_at = -1
+  min_out = 0.0
+  radar_min = 0.0
+  for phase in m.phases(phases):
+    _, r_out, _, r_tgt = _run_src(radar, m, phase, slew, end)            # radar alone
+    r_times, o_out, o_src, _ = _run_src(raced, m, phase, slew, end)      # raced
+    radar_min = min(radar_min, min(r_out, default=0.0))
+    for rt, ro, rtg, oo, os in zip(r_times, r_out, r_tgt, o_out, o_src, strict=True):
+      total += 1
+      op_steps += os == "op"
+      min_out = min(min_out, oo)
+      if rtg <= emergency_level:  # the radar is commanding emergency braking right now
+        emergency += 1
+        if oo - ro > worst:
+          worst, worst_at = oo - ro, rt - start
+  reached = min_out <= radar_min + slew + 1e-9  # the raced output got within a step of the radar's hardest braking
+  return RaceResult(op_steps / total if total else 0.0, worst, worst_at, emergency, reached, min_out)
+
+
+def _demo() -> None:
+  # a radar cruising near 0 with a 1 s hard brake to -3.0 in the middle; openpilot wants a mild +0.3 cruise
+  dur = 10 * 1_000_000_000
+  def radar_accel(t):
+    return -3.0 if 4_000_000_000 <= t < 5_000_000_000 else -0.05
+  radar = radar_trace(dur, radar_accel, jitter_ns=2_000_000)
+  m = model("latest10+differs")
+  print(f"model {m.name}, radar 50 Hz with a 1 s brake to -3.0, openpilot wants +0.3, emergency arbitration < -1.5")
+  print(f"{'reaction':>12} {'op wins':>9} {'onset lag':>10} {'full brake':>11} {'hardest brake':>14}")
+  for label, rxn in (("panda 0.5 ms", 500_000), ("5 ms", 5_000_000), ("10 ms", 10_000_000), ("python 16 ms", 16_000_000)):
+    r = simulate_race(radar, 0.3, m, rxn, op_jitter_ns=200_000)
+    print(f"{label:>12} {r.win_rate:>8.0%} {r.emergency_lag:>9.3f} {str(r.reached_radar_brake):>11} {r.max_raced_brake:>13.2f}")
+  print("onset lag: extra braking delay at the brake's start, from openpilot's cruise accel (m/s^2), a transient")
+  print("full brake: the raced output still reached the radar's hardest braking")
+
+
+if __name__ == "__main__":
+  _demo()

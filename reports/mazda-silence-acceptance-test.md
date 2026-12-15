@@ -86,8 +86,13 @@ automotive alternative, so they are the ones to rule out.
 | Behavior | Which frames get checked |
 | --- | --- |
 | `event` | every frame, as it arrives, in order |
-| `latest20`, `latest40` | one per 20 or 40 ms tick: the last received since the previous tick |
-| `first20`, `first40` | one per tick: the first received since the previous tick |
+| `latest5`, `latest10`, `latest20`, `latest40` | one per 5, 10, 20 or 40 ms tick: the last received since the previous tick |
+| `first5`, `first10`, `first20`, `first40` | one per tick: the first received since the previous tick |
+
+The 5 and 10 ms behaviors model a receive buffer (one CAN mailbox per id) the PCM reads faster than the 50 Hz frames
+arrive, so a newer frame overwrites one not yet read. Drive 0000005d called for them: two frames sent back to back
+resolved to the later one whatever its counter, while two sent 10 ms apart were both read in order. That is a buffer
+overwritten by a newer frame and read every 10 ms or less, not any of the 20/40 ms behaviors.
 
 An accepted frame sets the target to its `ACCEL_CMD`; the output steps toward it every 20 ms by at most 0.08 m/s². The
 PCM's tick and output phases can't be observed, so each prediction is averaged over 10 phases, giving a probability of
@@ -104,9 +109,27 @@ The same-tick pairs separate the behaviors, the sweep separates the rules:
 
 With 10 ms between the frames, `event` gives the same answers and the sampled behaviors depend on where the tick falls.
 
-**Model selection.** All 15 models are ranked by the log-likelihood of the observed dips, Σ y log p + (1 − y) log(1 − p)
-with p clipped to [0.05, 0.95], the standard way to choose between candidate models in system identification. On
-synthetic logs the twin recovers the model that generated them; a 5-minute log takes about 1.3 s.
+**Model selection.** All 27 models (9 behaviors × 3 rules) are ranked by the log-likelihood of the observed dips,
+Σ y log p + (1 − y) log(1 − p) with p clipped to [0.05, 0.95], the standard way to choose between candidate models in
+system identification. On synthetic logs the twin recovers the model that generated them; a 5-minute log takes about
+1.3 s. Drive 0000005d fit `latest10+differs` (or `latest5`): accept iff the counter differs from the last accepted,
+read from an overwriting buffer every 10 ms or less.
+
+## Racing a live radar (simulation)
+
+`mazda_pcm_twin.py` can replay a race against a live radar offline, so a strategy is checked before it touches the
+road. The radar keeps sending `CRZ_INFO`, so its emergency braking survives. Right after each radar frame a copy goes
+out with the next counter and an arbitrated accel; once the PCM reads the copy, the radar's own next frame repeats that
+counter and is dropped. Arbitration (`arbitrate_emergency`) passes openpilot's cruise command through, but lets the
+radar win whenever it brakes harder than a threshold, so a hard brake is never weakened.
+
+`simulate_race` feeds the radar stream and the copies through the fitted model and reports, over the unobservable
+phases: how often openpilot owns the command, whether the raced output still reaches the radar's hardest braking, and
+the onset lag, the brief extra braking delay at a brake's start because the raced car begins from openpilot's cruise
+accel rather than the radar's. The onset lag is a transient bounded by how much more accel openpilot held; it does not
+weaken the final brake. On a 1 s brake to −3.0 with openpilot cruising at +0.3, panda timing (0.5 ms) owns every window
+and still reaches −3.0, while openpilot-in-Python timing (16 ms) owns under half. That is why a race belongs in the
+panda, and why the panda must still take the more negative command during emergency braking.
 
 ## Apparatus
 
