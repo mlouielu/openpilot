@@ -30,6 +30,7 @@ SOURCE_COLORS = {
   'stock_op': (90, 220, 255),  # stock+OP: openpilot's acceleration goes out behind the live radar's frames
   'stock_op_low': (255, 60, 60),  # and the PCM takes the radar's own frames often
   'stock_op_radar': (255, 170, 40),  # and the radar is braking hard: its command has priority
+  'no_sbs': (255, 60, 60),  # the stock collision braking is switched off
   'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
 }
 LONG_MODE_MODEL = 1  # MazdaLongMode: 0 the stack (pull or blend), 1 model-led
@@ -122,12 +123,15 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
-  # under them, one small line each: stock+OP's PCM status while its copies go out, and the hint's state while one is
+  # under them, one small line each: stock+OP's PCM status while its copies go out, a warning while the radar has the
+  # bus with its collision braking (SBS) switched off, the reason to keep it alive, and the hint's state while one is
   # armed, whichever source is binding: the glide's seconds left, or the stop
   lines = []
   status = stock_op_status(stock_acc)
   if status is not None:
     lines.append(status)
+  if owner == 'stock' and stock_acc.sbsOff:
+    lines.append(("no SBS", 'no_sbs'))
   hint = str(stock_acc.slowHint)
   if hint != 'none':
     lines.append((f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop', 'hint'))
