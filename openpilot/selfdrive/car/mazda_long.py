@@ -244,6 +244,26 @@ class MazdaRadarProbe:
     return self._on
 
 
+class MazdaRadarShadow:
+  """MazdaRadarShadow: openpilot's acceleration without silencing the radar (opendbc radar_shadow.py). While the radar
+  has the bus and the driver's MRCC is engaged, a copy with openpilot's acceleration follows each of the radar's
+  CRZ_INFO frames; the radar's hard braking keeps priority. False off the Mazda"""
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._on = False
+    self._read_t = float('-inf')
+
+  def on(self) -> bool:
+    if not self.enabled:
+      return False
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      self._on = bool(self._params.get_bool("MazdaRadarShadow"))
+    return self._on
+
+
 class MazdaAcceptanceProbe:
   """MazdaAcceptanceProbe, developer only: while openpilot owns the radar and the car is stopped, validate the PCM's
   CRZ_INFO counter and checksum acceptance (opendbc acceptance_probe.py), scored offline. False off the Mazda"""

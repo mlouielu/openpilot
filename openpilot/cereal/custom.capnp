@@ -31,6 +31,9 @@ struct StockAcc @0xaedffd8f31e7b55d {
   acceptanceVerdictDipped @12 :Bool;  # developer: ACCEL_REQUEST dipped on the latest judged test (for a step, it was accepted)
   acceptanceVerdictTest @13 :UInt8;  # developer: its test, 1-based into the probe's TESTS (0: none yet)
   acceptanceVerdictName @14 :Text;  # developer: that test's name, e.g. "step-3" or "same dip1st 10ms"
+  radarShadowArmed @15 :Bool;  # the switch is on: openpilot's acceleration may go out behind the live radar's frames
+  radarShadow @16 :Bool;  # it does now: the stock radar is alive, its MRCC engaged, and openpilot sets the acceleration
+  radarShadowPriority @17 :Bool;  # the radar is braking hard: its command goes out unless openpilot's brakes more
 
   enum SlowHint {
     none @0;
