@@ -9,7 +9,8 @@ from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
-from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator, draw_acceptance_status, draw_long_source, long_source_tapped
+from openpilot.selfdrive.ui.mici.onroad.long_indicator import (LongIndicator, draw_acceptance_status, draw_long_source, draw_shadow_status,
+                                                               long_source_tapped)
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -290,6 +291,7 @@ class AugmentedRoadView(CameraView):
     self._confidence_ball.render(self._content_rect)
     draw_long_source(self._content_rect)
     draw_acceptance_status(self._content_rect)
+    draw_shadow_status(self._content_rect)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

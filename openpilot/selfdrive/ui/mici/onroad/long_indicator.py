@@ -28,6 +28,8 @@ SOURCE_COLORS = {
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
   'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
   'acceptance': (255, 80, 255),  # developer: the PCM counter/checksum acceptance probe is injecting on bus 0
+  'shadow': (90, 220, 255),  # openpilot's acceleration goes out behind the live radar's frames
+  'shadow_radar': (255, 170, 40),  # and the radar is braking hard: its command has priority
 }
 LONG_MODE_MODEL = 1  # MazdaLongMode: 0 the stack (pull or blend), 1 model-led
 PLAN_BRAKE_NAMES = ('plan off', 'plan gentle', 'plan std', 'plan early', 'plan late')  # by MazdaPlanBrake
@@ -117,6 +119,30 @@ VERDICT_GREEN = (60, 220, 90)
 VERDICT_RED = (255, 60, 60)
 _verdict_seen = 0              # the verdict count last drawn
 _verdict_t = float('-inf')     # when it changed
+
+
+def draw_shadow_status(rect: rl.Rectangle) -> None:
+  """A top-center banner while the radar shadow switch is on: dim when armed (the stock radar drives alone), bright
+  while openpilot's acceleration goes out behind the radar's frames, amber while the radar's hard braking has priority"""
+  stock_acc = ui_state.sm['stockAcc']
+  if not (ui_state.started and stock_acc.radarShadowArmed):
+    return
+  active = stock_acc.radarShadow
+  if active and stock_acc.radarShadowPriority:
+    text, color = "RADAR BRAKING", SOURCE_COLORS['shadow_radar']
+  elif active:
+    text, color = "OP ACC + RADAR", SOURCE_COLORS['shadow']
+  else:
+    text, color = "radar shadow armed", (210, 210, 130)
+  font = gui_app.font(FontWeight.BOLD if active else FontWeight.MEDIUM)
+  size = measure_text_cached(font, text, ACCEPTANCE_FONT_SIZE)
+  pad = SOURCE_PAD * 2
+  x = rect.x + (rect.width - size.x) / 2
+  # under the acceptance banner when that one shows too
+  y = rect.y + 24 + ((size.y + 2 * pad) if stock_acc.acceptanceProbeArmed else 0)
+  box = rl.Rectangle(x - pad, y - pad / 2, size.x + 2 * pad, size.y + pad)
+  rl.draw_rectangle_rounded(box, 0.4, 8, rl.Color(0, 0, 0, 190))
+  rl.draw_text_ex(font, text, rl.Vector2(x, y), ACCEPTANCE_FONT_SIZE, 0, rl.Color(*color, 255))
 
 
 def draw_acceptance_status(rect: rl.Rectangle) -> None:
