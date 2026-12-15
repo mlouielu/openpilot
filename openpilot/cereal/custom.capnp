@@ -28,8 +28,9 @@ struct StockAcc @0xaedffd8f31e7b55d {
   acceptanceProbe @9 :Bool;  # developer: the PCM counter/checksum acceptance probe is injecting on bus 0 (stopped, owned)
   acceptanceProbeArmed @10 :Bool;  # developer: the acceptance probe switch is on (may not be injecting yet)
   acceptanceVerdictCount @11 :UInt32;  # developer: acceptance-probe frames judged so far; bumps on each verdict
-  acceptanceVerdictAccepted @12 :Bool;  # developer: the latest judged frame was accepted (ACCEL_REQUEST dipped)
+  acceptanceVerdictDipped @12 :Bool;  # developer: ACCEL_REQUEST dipped on the latest judged test (for a step, it was accepted)
   acceptanceVerdictTest @13 :UInt8;  # developer: its test, 1-based into the probe's TESTS (0: none yet)
+  acceptanceVerdictName @14 :Text;  # developer: that test's name, e.g. "step-3" or "same dip1st 10ms"
 
   enum SlowHint {
     none @0;

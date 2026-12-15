@@ -110,7 +110,6 @@ def draw_long_source(rect: rl.Rectangle) -> None:
 
 
 ACCEPTANCE_FONT_SIZE = 32
-ACCEPTANCE_TESTS = ('control', 'checksum', 'reappear', 'repeat', 'window', 'skip')  # opendbc acceptance_probe.TESTS order
 VERDICT_BLINK_S = 0.6    # how long a new verdict blinks
 VERDICT_BLINK_HZ = 12.   # flashes per second while it does
 VERDICT_DOT_R = 12
@@ -140,12 +139,11 @@ def draw_acceptance_status(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['acceptance'] if injecting else (210, 210, 130)
   rl.draw_text_ex(font, text, rl.Vector2(x, y), ACCEPTANCE_FONT_SIZE, 0, rl.Color(r, g, b, 255))
 
-  # the latest judged frame: flashes green (the PCM accepted it) or red (rejected) as the verdict arrives, then stays
-  # as a dim dot, with its test beside it, since a red on checksum or repeat is an answer, not a fault. control must
-  # be green, or the read itself is broken
+  # the latest judged test: flashes green (ACCEL_REQUEST dipped: for a step, the frame was accepted) or red (flat) as the
+  # verdict arrives, then stays as a dim dot with the test's name beside it. A red is often the answer (step+0, checksum,
+  # some pairs), not a fault; step+1, the control, must be green, or the read itself is broken
   count = stock_acc.acceptanceVerdictCount
-  test = stock_acc.acceptanceVerdictTest
-  if count == 0 or test == 0:
+  if count == 0 or stock_acc.acceptanceVerdictTest == 0:
     return
   now = rl.get_time()
   if count != _verdict_seen:
@@ -155,12 +153,12 @@ def draw_acceptance_status(rect: rl.Rectangle) -> None:
     alpha = 1.0 if int(age * VERDICT_BLINK_HZ * 2) % 2 == 0 else 0.15
   else:
     alpha = 0.45
-  r, g, b = VERDICT_GREEN if stock_acc.acceptanceVerdictAccepted else VERDICT_RED
+  r, g, b = VERDICT_GREEN if stock_acc.acceptanceVerdictDipped else VERDICT_RED
   color = rl.Color(r, g, b, round(255 * alpha))
   cx = box.x + box.width + pad + VERDICT_DOT_R
   cy = box.y + box.height / 2
   rl.draw_circle(int(cx), int(cy), VERDICT_DOT_R, color)
-  label = ACCEPTANCE_TESTS[test - 1] if test <= len(ACCEPTANCE_TESTS) else '?'
+  label = stock_acc.acceptanceVerdictName or '?'
   label_font = gui_app.font(FontWeight.MEDIUM)
   label_size = measure_text_cached(label_font, label, PLAN_FONT_SIZE)
   rl.draw_text_ex(label_font, label, rl.Vector2(cx + VERDICT_DOT_R + 8, cy - label_size.y / 2), PLAN_FONT_SIZE, 0, color)

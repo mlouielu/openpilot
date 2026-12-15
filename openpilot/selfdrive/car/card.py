@@ -277,8 +277,9 @@ class Car:
       verdict = getattr(acceptance, "last_verdict", None)
       if verdict is not None:
         sa_send.stockAcc.acceptanceVerdictCount = getattr(acceptance, "verdict_count", 0)
-        sa_send.stockAcc.acceptanceVerdictAccepted = verdict.accepted
-        sa_send.stockAcc.acceptanceVerdictTest = verdict.test_index + 1
+        sa_send.stockAcc.acceptanceVerdictDipped = bool(getattr(verdict, "dipped", getattr(verdict, "accepted", False)))
+        sa_send.stockAcc.acceptanceVerdictTest = getattr(verdict, "test_index", -1) + 1
+        sa_send.stockAcc.acceptanceVerdictName = str(getattr(verdict, "test", ""))
     self.pm.send('stockAcc', sa_send)
 
     # the trip average changes once a minute, 10 Hz is plenty
