@@ -108,10 +108,19 @@ stock AEB alert, which would stay on screen in that case.
 | --- | --- | --- |
 | Normal | openpilot's plan | |
 | Radar asks below −1.5 m/s², until it is back above −1.0 | the lower of the two | selector control (Åström & Hägglund 2006), hysteresis (Liberzon 2003), collision mitigation over ACC (ISO 22839, UN R152) |
-| Standstill | the lower of the two | only the radar launches from a stop |
+| Standstill, radar braking (below its relaxed raw −1) | the lower of the two | openpilot can hold a stop, not launch against the radar |
+| Standstill, radar not braking, plan asks to go for 0.2 s | launch as when openpilot owns the radar: one `RESUME_UNLATCHING` pulse if the body holds, then a ramp up | the radar's own release, see below |
 | First copy, and after the radar had priority | starts from the radar's command, rises at most at the jerk limit | bumpless transfer (Hanus, Kinnaert & Henrotte 1987) |
 
 The −1.5 and −1.0 thresholds are a heuristic. They are the values the simulation ran with, not derived ones.
+
+**Launching from a stop.** About 4.5 s into a stop the body takes the hold (`EPB.HOLD_STATE` 3), the radar drops its
+stop bits, relaxes `ACCEL_CMD` to raw −1 and waits for the driver: it launches on the gas or RES only, with a 0.12 to
+0.18 s `RESUME_UNLATCHING` pulse (drive 61 at 215.6 and 418.9 s, drive 62 at 391.9 s). With the low select on that
+relaxed command the copy could never launch: in drive 61 at 214 and 711 s the lead pulled away, the plan asked +0.4 to
++0.85 and the copy stayed at 0 until the gas. Now the copy runs the launch of
+[longcontrol.py](../opendbc_repo/opendbc/car/mazda/longcontrol.py), the one used when openpilot owns the radar. While
+the radar's frames carry stop bits (the first seconds of a stop it holds itself) there is still no copy, and no launch.
 
 **Timing, from the twin** (`latest10+differs`, a 1 s radar brake to −3.0 while openpilot wants +0.3):
 
@@ -144,8 +153,15 @@ The −1.5 and −1.0 thresholds are a heuristic. They are the values the simula
 - **The stock AEB signal is assumed, not confirmed.** See above. Nothing on screen says that stock+OP yielded to it:
   the `stock+OP` line just goes away.
 - **The priority rule is untested on the road.** It is tested in unit tests and the twin only.
-- **About 3% of cycles go to the radar.** In those 20 ms the car follows the radar's command, which near a stop can be
-  an acceleration.
+- **About 1 to 5% of cycles go to the radar, and one can drop the brakes for half a second.** When openpilot brakes
+  for something the radar does not see, the radar's command is an acceleration. One such frame taken by the PCM and
+  the car's brake signal goes off 0.34 s later and deceleration falls to about zero before it rebuilds: drive 61 at
+  192.88 s (copy −1.54, radar +1.17, deceleration −1.37 to −0.01) and 638.29 s, drive 62 at 140.57, 250.86 and
+  252.40 s, drive 60 at 462.9 to 465.6 s. Five times in 24 minutes of drives 61 and 62, each during a stop without a
+  lead. Not fixed. From Python the copy leaves about 10 ms behind the radar's frame, at the edge of what the PCM's
+  read catches; from the panda it would be about 0.5 ms.
+- **The launch from a stop is untested on the road.** Whether the PCM takes the release pulse from a copy while the
+  radar's own frames carry none is not known.
 - **The radar's gentle slowing is overridden.** If the radar sees a car that openpilot's camera does not, openpilot
   keeps its own plan until the radar asks below −1.5 m/s². Use stock only in bad visibility.
 - **`no SBS` only knows the setting.** It reads `CAM_SETTINGS.SBS_SCBC`, which was 2 (on) in every frame of seven
