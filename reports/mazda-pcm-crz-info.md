@@ -152,6 +152,12 @@ several times a second: 26 and 11 brake-drop cycles in those two drives, against
 lines said `locked` with nearly every frame in the first poll, which is what a sweep looks like. Times are now taken
 at the start of a read, and the test runs read times of 0.15, 0.7 and 1.2 ms and checks the tick rate. Not yet driven.
 
+On screen, stock+OP's status is two lines: `stock+OP` (or `radar brake`), and under it the share of cycles the PCM
+followed the copy with `sync` or `no sync`, green when both are good and red for a share under 80% or no sync.
+`sync` is `pandad`'s own judgement each second (`PandaState.canAlign`): every frame seen, 3 to 60% of them caught by
+a retry, and the ticks within 1% of 100 Hz. It is not the lock: the first version stayed locked while sweeping, with
+no retries and slow ticks. The limits are heuristics from the simulation.
+
 ## What drive 60 showed
 
 `00000060--229d47376c`, 696 s, stock+OP armed throughout, 16,265 copies in 325 s of stock+OP.
