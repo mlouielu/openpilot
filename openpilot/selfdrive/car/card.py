@@ -24,7 +24,8 @@ from openpilot.selfdrive.car.brake_lights import BrakeLights
 from openpilot.selfdrive.car.can_align import can_align_frame
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
-from openpilot.selfdrive.car.mazda_long import MOVING_TAKEOVER_MAX_KPH, MazdaLong, MazdaRadarProbe, MazdaStockAccMode
+from openpilot.selfdrive.car.mazda_long import (MOVING_TAKEOVER_MAX_KPH, MazdaAebReplay, MazdaLong, MazdaRadarProbe,
+                                                MazdaStockAccMode)
 
 REPLAY = "REPLAY" in os.environ
 
@@ -162,6 +163,7 @@ class Car:
     self.mazda_fuel = MazdaFuel(self.CP)
     self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
     self.mazda_probe = MazdaRadarProbe(self.CP, self.params)
+    self.mazda_aeb_replay = MazdaAebReplay(self.CP, self.params)
     self.mazda_stock_acc = MazdaStockAccMode(self.CP, self.params)
     self.radar_owned = False
     self.mazda_long_apply(self.CS_prev)
@@ -225,6 +227,8 @@ class Car:
       self.CI.CC.radar_probe_enabled = probe
       # stock+OP: while the radar has the bus and its MRCC is engaged, openpilot's acceleration goes out behind its frames
       self.CI.CC.radar_shadow_enabled = self.mazda_stock_acc.stock_op()
+      # developer only: CANCEL replays the radar's candidate AEB pulse, only with the radar silenced and nothing engaged
+      self.CI.CC.aeb_replay_enabled = self.mazda_aeb_replay.on()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
