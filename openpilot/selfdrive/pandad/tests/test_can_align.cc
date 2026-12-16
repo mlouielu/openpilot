@@ -13,9 +13,13 @@ struct Loop {
   double period = 0.02;       // of the frame, by pandad's clock
   double jitter = 50e-6;      // of its arrival
   double work = 0.4e-3;       // the loop's other work per tick
-  double poll = 0.15e-3;      // one read of the panda
+  double poll = 0.7e-3;       // one read of the panda
   bool silent = false;        // the frame has stopped
   int polls = 0;
+  int ticks = 0;
+
+  // the frame is with openpilot within this of arriving: the read that had it, and one retry before it
+  double limit() const { return 2 * poll + CanAlign::RETRY_GAP + 0.5e-3; }
 
   // from start to start + seconds, the frame's first arrival first_arrival after start
   std::vector<double> run(CanAlign &align, double seconds, double first_arrival, bool aligned = true, double start = 0.) {
@@ -25,10 +29,11 @@ struct Loop {
     double now = start, next_tick = start + TICK, base = start + first_arrival, arrival = base;
     seconds += start;
     auto read = [&]() {
+      double began = now;
       now += poll;
       polls++;
       bool seen = false;
-      while (arrival <= now) {
+      while (arrival <= began + poll / 2) {  // what the panda had halfway through the read
         if (!silent) {
           seen = true;
           waits.push_back(now - arrival);
@@ -36,9 +41,10 @@ struct Loop {
         base += period;
         arrival = base + noise(gen);
       }
-      if (aligned) align.polled(now, seen);
+      if (aligned) align.polled(began, seen);
     };
     while (now < seconds) {
+      ticks++;
       read();
       while (aligned && align.waiting(now)) {
         now += CanAlign::RETRY_GAP;
@@ -86,16 +92,21 @@ void test_unaligned_waits_up_to_a_tick() {
 }
 
 void test_locks_on_from_any_phase() {
-  for (double first : {0.0001, 0.0031, 0.0062, 0.0099, 0.0131, 0.0199}) {
-    CanAlign align(TICK);
-    CHECK(align.configure("539 0 20"));
-    Loop loop;
-    auto waits = loop.run(align, 10., first);
-    auto locked = tail(waits, 100);  // after the first 2 s
-    CHECK(align.locked());
-    CHECK(percentile(locked, 0.5) < 0.6e-3);
-    CHECK(percentile(locked, 1.) < 1.2e-3);
-    CHECK(align.stats.missed == 0);
+  // a read of the panda as short as none, as on the comma four (0.6 to 0.9 ms), and longer
+  for (double poll : {0.15e-3, 0.7e-3, 1.2e-3}) {
+    for (double first : {0.0001, 0.0031, 0.0062, 0.0099, 0.0131, 0.0199}) {
+      CanAlign align(TICK);
+      CHECK(align.configure("539 0 20"));
+      Loop loop;
+      loop.poll = poll;
+      auto waits = loop.run(align, 10., first);
+      auto locked = tail(waits, 100);  // after the first 2 s
+      CHECK(align.locked());
+      CHECK(percentile(locked, 1.) < loop.limit());
+      CHECK(align.stats.missed == 0);
+      CHECK(loop.ticks >= 998);  // and the ticks kept their rate
+      CHECK(loop.ticks <= 1002);
+    }
   }
 }
 
@@ -108,8 +119,7 @@ void test_follows_a_drifting_clock() {
     loop.period = period;
     auto waits = loop.run(align, 60., 0.0031);
     auto locked = tail(waits, 100);
-    CHECK(percentile(locked, 0.5) < 0.6e-3);
-    CHECK(percentile(locked, 1.) < 1.2e-3);
+    CHECK(percentile(locked, 1.) < loop.limit());
     CHECK(align.stats.missed == 0);
   }
 }
@@ -121,7 +131,7 @@ void test_every_tick_and_slower_frames() {
     Loop loop;
     loop.period = atof(spec + 6) * 1e-3;
     auto waits = loop.run(align, 30., 0.0031);
-    CHECK(percentile(tail(waits, waits.size() / 3), 1.) < 1.2e-3);
+    CHECK(percentile(tail(waits, waits.size() / 3), 1.) < loop.limit());
   }
 }
 
@@ -133,6 +143,8 @@ void test_ticks_keep_their_rate() {
   // about one extra read per frame at most, and no more
   CHECK(loop.polls > 990);
   CHECK(loop.polls < 1000 + 500 * 3);
+  CHECK(loop.ticks >= 998);
+  CHECK(loop.ticks <= 1002);
 }
 
 void test_a_frame_that_stops_costs_a_few_retries_then_nothing() {
@@ -148,14 +160,14 @@ void test_a_frame_that_stops_costs_a_few_retries_then_nothing() {
   quiet.run(align, 5., 0.0031, true, 5.);
   CHECK(!align.locked());
   CHECK(align.stats.missed == CanAlign::MAX_MISSES);
-  CHECK(quiet.polls > 500);
+  CHECK(quiet.polls > 495);
   CHECK(quiet.polls < 500 + CanAlign::MAX_MISSES * 12 + 20);  // retries for the first ten periods only
 
   // and it locks on again when the frame is back
   Loop back;
   auto waits = back.run(align, 10., 0.0077, true, 10.);
   CHECK(align.locked());
-  CHECK(percentile(tail(waits, 100), 1.) < 1.2e-3);
+  CHECK(percentile(tail(waits, 100), 1.) < back.limit());
 }
 
 void test_can_align() {

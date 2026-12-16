@@ -84,12 +84,13 @@ void can_recv(Panda *panda, PubMaster *pm, CanAlign *align) {
     size_t checked = 0;
     // one poll, and more while the frame the polls are lined up with is due and not there yet (can_align.h)
     while (true) {
+      double start = seconds_since_boot();
       valid = panda->can_receive(raw_can_data) && valid;
       bool seen = false;
       for (; checked < raw_can_data.size(); checked++) {
         seen = seen || align->matches(raw_can_data[checked].address, raw_can_data[checked].src);
       }
-      align->polled(seconds_since_boot(), seen);
+      align->polled(start, seen);
       if (!align->waiting(seconds_since_boot()) || do_exit) break;
       std::this_thread::sleep_for(std::chrono::duration<double>(CanAlign::RETRY_GAP));
     }
@@ -382,7 +383,7 @@ void pandad_run(Panda *panda) {
     }
     if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {
       const CanAlign::Stats &s = align.stats;
-      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms mean wait), %d missed, %s",
+      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, %s",
            s.seen, s.first, s.bracketed, s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed,
            align.locked() ? "locked" : "not locked");
       align.stats = {};

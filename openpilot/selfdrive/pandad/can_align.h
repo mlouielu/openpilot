@@ -15,11 +15,15 @@
 // - Seen in the tick's first poll: it arrived some unknown time before. The next aligned poll is planned EARLY_STEP
 //   sooner. This is the early-late gate of a bang-bang phase detector (Alexander 1975, "Clock recovery from random
 //   binary signals"): only the sign of the error is known, and each sighting steps against it.
-// - Not there yet at an aligned poll: pandad polls again every RETRY_GAP until it comes. The two polls bracket its
-//   arrival to within RETRY_GAP, and the next poll is planned MARGIN after the arrival expected one period on: a
-//   first-order phase-locked loop on the bracketed arrival (Gardner, Phaselock Techniques, 3rd ed. 2005).
+// - Not there yet at an aligned poll: pandad polls again RETRY_GAP later, until it comes. The poll that had it is the
+//   late side of the gate, and the next aligned poll is planned one period after it: a first-order phase-locked loop
+//   (Gardner, Phaselock Techniques, 3rd ed. 2005).
 //
-// So the poll hovers at the frame's arrival: caught at once, or a few hundred microseconds later by a retry. A frame
+// All times are when a poll started. A read of the panda takes most of a millisecond on the comma four, and timing
+// from its end walked every aligned poll that much later than the last: the polls swept through the frame's whole
+// period three times a second, at 97.5 ticks a second (drives 6e and 6f).
+//
+// So the poll hovers at the frame's arrival: caught at once, or one read later by a retry. A frame
 // that isn't there DUE_TIMEOUT after it was due is a miss; MAX_MISSES in a row and the lock is dropped, and with it the
 // retries, until the frame is seen again. Nothing here adds or drops a tick: only the ticks' phase moves, by up to
 // half a tick once while locking on and by about EARLY_STEP after.
@@ -30,7 +34,7 @@ class CanAlign {
 public:
   static constexpr double EARLY_STEP = 0.25e-3;  // s
   static constexpr double MARGIN = 0.2e-3;       // s, the aligned poll is planned this long after the arrival expected
-  static constexpr double RETRY_GAP = 0.3e-3;    // s, between polls while the frame is due
+  static constexpr double RETRY_GAP = 0.3e-3;    // s, from the end of a poll to the next while the frame is due
   static constexpr double RETRY_FROM = 0.5e-3;   // s, before the arrival expected: a poll from here on waits for it
   static constexpr double DUE_TIMEOUT = 2.5e-3;      // s, after the arrival expected
   static constexpr int MAX_MISSES = 10;
@@ -40,7 +44,7 @@ public:
     int first = 0;      // in a tick's first poll
     int bracketed = 0;  // by a retry
     int missed = 0;
-    double wait = 0.;   // s, summed over the bracketed ones: the arrival's bracket to the poll that had it
+    double wait = 0.;   // s, summed over the bracketed ones: from the poll before to the poll that had it
   };
 
   explicit CanAlign(double tick) : tick_(tick) {}
@@ -67,15 +71,15 @@ public:
   bool locked() const { return locked_; }
   bool matches(long address, long src) const { return enabled_ && address == address_ && src == bus_; }
 
-  // A poll of the panda finished at now (s). seen: the frame was in what it returned
+  // A poll of the panda that started at now (s) is done. seen: the frame was in what it returned
   void polled(double now, bool seen) {
     if (!enabled_) return;
     if (seen) {
       stats.seen++;
-      if (retries_ > 0 && now - last_poll_ < 2 * RETRY_GAP + 0.5e-3) {
-        expect_ = (last_poll_ + now) / 2 + period_;
+      if (retries_ > 0 && now - last_poll_ < DUE_TIMEOUT) {
+        expect_ = now - MARGIN + period_;
         stats.bracketed++;
-        stats.wait += (now - last_poll_) / 2;
+        stats.wait += now - last_poll_;
       } else {
         expect_ = now - MARGIN - EARLY_STEP + period_;
         stats.first++;
@@ -117,7 +121,7 @@ private:
   double period_ = 0.;
 
   bool locked_ = false;
-  double expect_ = 0.;  // when the frame's next arrival is expected
+  double expect_ = 0.;  // MARGIN before the next aligned poll is to start
   double last_poll_ = 0.;
   int retries_ = 0;     // polls since the frame was due that didn't have it
   int misses_ = 0;
