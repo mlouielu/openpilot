@@ -9,6 +9,8 @@ public:
   ~RateKeeper() {}
   bool keepTime();
   bool monitorTime();
+  // moves the next frame and every one after it by seconds
+  inline void shift(double seconds) { next_frame_time += seconds; }
   inline uint64_t frame() const { return frame_; }
   inline double remaining() const { return remaining_; }
 

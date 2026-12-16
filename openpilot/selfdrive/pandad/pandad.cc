@@ -4,6 +4,7 @@
 #include <bitset>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "common/timing.h"
 #include "common/util.h"
 #include "common/hardware/hw.h"
+#include "selfdrive/pandad/can_align.h"
 
 #define MAX_IR_PANDA_VAL 50
 #define CUTOFF_IL 400
@@ -74,11 +76,23 @@ void can_send_thread(Panda *panda, bool fake_send) {
   }
 }
 
-void can_recv(Panda *panda, PubMaster *pm) {
+void can_recv(Panda *panda, PubMaster *pm, CanAlign *align) {
   static std::vector<can_frame> raw_can_data;
   {
     raw_can_data.clear();
-    bool valid = panda->can_receive(raw_can_data);
+    bool valid = true;
+    size_t checked = 0;
+    // one poll, and more while the frame the polls are lined up with is due and not there yet (can_align.h)
+    while (true) {
+      valid = panda->can_receive(raw_can_data) && valid;
+      bool seen = false;
+      for (; checked < raw_can_data.size(); checked++) {
+        seen = seen || align->matches(raw_can_data[checked].address, raw_can_data[checked].src);
+      }
+      align->polled(seconds_since_boot(), seen);
+      if (!align->waiting(seconds_since_boot()) || do_exit) break;
+      std::this_thread::sleep_for(std::chrono::duration<double>(CanAlign::RETRY_GAP));
+    }
 
     MessageBuilder msg;
     auto evt = msg.initEvent();
@@ -343,7 +357,11 @@ void pandad_run(Panda *panda) {
   // Start helper thread for event-driven sendcan.
   std::thread send_thread(can_send_thread, panda, fake_send);
 
-  RateKeeper rk("pandad", 100);
+  const double tick = 0.01;
+  RateKeeper rk("pandad", 1 / tick);
+  CanAlign align(tick);
+  std::string align_rejected;
+  Params params;
   SubMaster sm({"selfdriveState", "deviceState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
@@ -352,7 +370,23 @@ void pandad_run(Panda *panda) {
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
-    can_recv(panda, &pm);
+    can_recv(panda, &pm, &align);
+
+    // The frame to line the polls up with is the car port's to name, once it knows the car
+    if (rk.frame() % 100 == 0) {
+      std::string spec = is_onroad ? params.get("CanAlignFrame") : "";
+      if (!align.configure(spec) && spec != align_rejected) {
+        LOGE("can't align CAN polls to '%s'", spec.c_str());
+        align_rejected = spec;
+      }
+    }
+    if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {
+      const CanAlign::Stats &s = align.stats;
+      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms mean wait), %d missed, %s",
+           s.seen, s.first, s.bracketed, s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed,
+           align.locked() ? "locked" : "not locked");
+      align.stats = {};
+    }
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -386,7 +420,18 @@ void pandad_run(Panda *panda) {
       }
     }
 
-    rk.keepTime();
+    if (align.enabled()) {
+      // the next tick moved to where the frame is expected, and slept to finer than keepTime's whole milliseconds
+      rk.monitorTime();
+      double shift = align.shift(seconds_since_boot() + std::max(rk.remaining(), 0.));
+      rk.shift(shift);
+      double wait = rk.remaining() + shift;
+      if (wait > 0) {
+        std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+      }
+    } else {
+      rk.keepTime();
+    }
   }
 
   // Close relay on exit to prevent a fault
