@@ -576,6 +576,14 @@ struct PandaState @0xa7649e2575e4591e {
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
 
+  canAlign @42 :CanAlign;  # pandad's polls against the frame CanAlignFrame names (selfdrive/pandad/can_align.h)
+
+  enum CanAlign {
+    off @0;     # no frame named, or offroad
+    noSync @1;  # not held at the frame's arrival
+    sync @2;
+  }
+
   enum FaultStatus {
     none @0;
     faultTemp @1;

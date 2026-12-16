@@ -166,7 +166,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started) {
+std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, int can_align) {
   // build msg
   MessageBuilder msg;
   auto evt = msg.initEvent();
@@ -212,6 +212,7 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
 
   auto ps = pss[0];
   fill_panda_state(ps, panda->hw_type, health);
+  ps.setCanAlign(static_cast<cereal::PandaState::CanAlign>(can_align));
 
   auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
   for (uint32_t j = 0; j < PANDA_CAN_CNT; j++) {
@@ -259,8 +260,8 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool is_onroad, bool spoofing_started) {
-  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started);
+void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool is_onroad, bool spoofing_started, int can_align) {
+  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, can_align);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
@@ -362,6 +363,7 @@ void pandad_run(Panda *panda) {
   RateKeeper rk("pandad", 1 / tick);
   CanAlign align(tick);
   std::string align_rejected;
+  double align_judged = seconds_since_boot();
   Params params;
   SubMaster sm({"selfdriveState", "deviceState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
@@ -380,12 +382,15 @@ void pandad_run(Panda *panda) {
         LOGE("can't align CAN polls to '%s'", spec.c_str());
         align_rejected = spec;
       }
+      double now = seconds_since_boot();
+      align.judge(now - align_judged, 100);
+      align_judged = now;
     }
     if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {
       const CanAlign::Stats &s = align.stats;
-      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, %s",
+      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, %s, %s",
            s.seen, s.first, s.bracketed, s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed,
-           align.locked() ? "locked" : "not locked");
+           align.locked() ? "locked" : "not locked", align.state() == CanAlign::SYNC ? "sync" : "no sync");
       align.stats = {};
     }
 
@@ -401,7 +406,7 @@ void pandad_run(Panda *panda) {
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started);
+      process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started, align.state());
       panda_safety.configureSafetyMode(is_onroad);
     }
 

@@ -15,6 +15,9 @@ struct Loop {
   double work = 0.4e-3;       // the loop's other work per tick
   double poll = 0.7e-3;       // one read of the panda
   bool silent = false;        // the frame has stopped
+  bool end_timed = false;     // the first version's fault: a poll's time taken when its read was done
+  int in_sync = 0;            // of the seconds judged
+  int judged = 0;
   int polls = 0;
   int ticks = 0;
 
@@ -41,9 +44,16 @@ struct Loop {
         base += period;
         arrival = base + noise(gen);
       }
-      if (aligned) align.polled(began, seen);
+      if (aligned) align.polled(end_timed ? now : began, seen);
     };
+    double judged_at = now;
     while (now < seconds) {
+      if (aligned && ticks > 0 && ticks % 100 == 0) {
+        align.judge(now - judged_at, 100);
+        judged_at = now;
+        judged++;
+        in_sync += align.state() == CanAlign::SYNC;
+      }
       ticks++;
       read();
       while (aligned && align.waiting(now)) {
@@ -106,8 +116,28 @@ void test_locks_on_from_any_phase() {
       CHECK(align.stats.missed == 0);
       CHECK(loop.ticks >= 998);  // and the ticks kept their rate
       CHECK(loop.ticks <= 1002);
+      CHECK(loop.in_sync >= loop.judged - 2);  // in sync but for the first seconds
     }
   }
+}
+
+void test_sweeping_polls_are_not_in_sync() {
+  // drives 6e and 6f: locked, every frame in the first poll, 97.5 ticks a second
+  for (double poll : {0.4e-3, 0.7e-3, 1.2e-3}) {
+    CanAlign align(TICK);
+    CHECK(align.configure("539 0 20"));
+    Loop loop;
+    loop.poll = poll;
+    loop.end_timed = true;
+    loop.run(align, 10., 0.0031);
+    CHECK(align.locked());
+    CHECK(loop.ticks < 995);
+    CHECK(loop.in_sync == 0);
+  }
+  CanAlign off(TICK);
+  CHECK(off.state() == CanAlign::OFF);
+  off.judge(1., 100);
+  CHECK(off.state() == CanAlign::OFF);
 }
 
 void test_follows_a_drifting_clock() {
@@ -159,6 +189,7 @@ void test_a_frame_that_stops_costs_a_few_retries_then_nothing() {
   quiet.silent = true;
   quiet.run(align, 5., 0.0031, true, 5.);
   CHECK(!align.locked());
+  CHECK(align.state() == CanAlign::NO_SYNC);
   CHECK(align.stats.missed == CanAlign::MAX_MISSES);
   CHECK(quiet.polls > 495);
   CHECK(quiet.polls < 500 + CanAlign::MAX_MISSES * 12 + 20);  // retries for the first ten periods only
@@ -174,6 +205,7 @@ void test_can_align() {
   test_spec();
   test_unaligned_waits_up_to_a_tick();
   test_locks_on_from_any_phase();
+  test_sweeping_polls_are_not_in_sync();
   test_follows_a_drifting_clock();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();

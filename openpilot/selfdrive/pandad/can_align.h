@@ -28,8 +28,14 @@
 // retries, until the frame is seen again. Nothing here adds or drops a tick: only the ticks' phase moves, by up to
 // half a tick once while locking on and by about EARLY_STEP after.
 //
-// The frame's period must be a whole number of ticks. Heuristics: EARLY_STEP, MARGIN, RETRY_GAP, RETRY_FROM, DUE_TIMEOUT
-// and MAX_MISSES
+// Whether the polls are held there is judged once a second (judge), and not from the lock: the first version said
+// locked through two drives while its polls swept. Held at the arrival, the early steps run into it every few frames
+// and a retry catches it (4 to 19 of 50 frames in the simulation, by how long a read takes); sweeping, no frame ever
+// needs one, and the ticks run slow. So: in sync while every frame was seen, SYNC_RETRIES_MIN to SYNC_RETRIES_MAX of
+// them by a retry, and the ticks within SYNC_RATE_TOL of their rate.
+//
+// The frame's period must be a whole number of ticks. Heuristics: the SYNC_ limits, EARLY_STEP, MARGIN, RETRY_GAP,
+// RETRY_FROM, DUE_TIMEOUT and MAX_MISSES
 class CanAlign {
 public:
   static constexpr double EARLY_STEP = 0.25e-3;  // s
@@ -38,6 +44,11 @@ public:
   static constexpr double RETRY_FROM = 0.5e-3;   // s, before the arrival expected: a poll from here on waits for it
   static constexpr double DUE_TIMEOUT = 2.5e-3;      // s, after the arrival expected
   static constexpr int MAX_MISSES = 10;
+  static constexpr double SYNC_RETRIES_MIN = 0.03;  // of the frames seen
+  static constexpr double SYNC_RETRIES_MAX = 0.6;
+  static constexpr double SYNC_RATE_TOL = 0.01;     // of the ticks' rate
+
+  enum State { OFF = 0, NO_SYNC = 1, SYNC = 2 };  // as cereal's PandaState.CanAlign
 
   struct Stats {
     int seen = 0;       // sightings
@@ -53,7 +64,8 @@ public:
   bool configure(const std::string &spec) {
     if (spec == spec_) return enabled_ || spec.empty();
     spec_ = spec;
-    enabled_ = locked_ = false;
+    enabled_ = locked_ = synced_ = false;
+    judged_ = {};
     retries_ = misses_ = 0;
     long address = 0, bus = 0;
     double period_ms = 0.;
@@ -76,9 +88,11 @@ public:
     if (!enabled_) return;
     if (seen) {
       stats.seen++;
+      judged_.seen++;
       if (retries_ > 0 && now - last_poll_ < DUE_TIMEOUT) {
         expect_ = now - MARGIN + period_;
         stats.bracketed++;
+        judged_.bracketed++;
         stats.wait += now - last_poll_;
       } else {
         expect_ = now - MARGIN - EARLY_STEP + period_;
@@ -89,6 +103,7 @@ public:
     } else if (locked_ && now >= expect_ - RETRY_FROM) {
       if (now > expect_ + DUE_TIMEOUT) {
         stats.missed++;
+        judged_.missed++;
         retries_ = 0;
         expect_ += period_ * std::max(1., std::ceil((now - DUE_TIMEOUT - expect_) / period_));
         if (++misses_ >= MAX_MISSES) locked_ = false;
@@ -110,7 +125,20 @@ public:
     return std::remainder(expect_ + MARGIN - next_tick, tick_);
   }
 
-  Stats stats;
+  // Once every ticks ticks, which took elapsed (s): whether the polls were held at the frame's arrival through them
+  void judge(double elapsed, int ticks) {
+    const Stats w = judged_;
+    judged_ = {};
+    if (!enabled_) return;
+    double expected = elapsed / period_;
+    synced_ = locked_ && w.missed == 0 && w.seen >= 0.9 * expected - 1 && w.seen <= 1.1 * expected + 1 &&
+              w.bracketed >= SYNC_RETRIES_MIN * w.seen && w.bracketed <= SYNC_RETRIES_MAX * w.seen &&
+              std::abs(elapsed - ticks * tick_) <= SYNC_RATE_TOL * ticks * tick_;
+  }
+
+  State state() const { return !enabled_ ? OFF : (synced_ ? SYNC : NO_SYNC); }
+
+  Stats stats;  // the caller's to read and clear
 
 private:
   const double tick_;
@@ -121,6 +149,8 @@ private:
   double period_ = 0.;
 
   bool locked_ = false;
+  bool synced_ = false;
+  Stats judged_;        // since the last judge
   double expect_ = 0.;  // MARGIN before the next aligned poll is to start
   double last_poll_ = 0.;
   int retries_ = 0;     // polls since the frame was due that didn't have it
