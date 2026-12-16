@@ -288,7 +288,7 @@ class LongitudinalPlanner:
         candidates.append((cap, LongitudinalPlanSource.e2e, should_stop(v_ego, cap)))
         caps.append("hint")
     if self.final_stop:
-      cap = final_stop_accel(v_ego, output_a_target_unpulled, sm['modelV2'])
+      cap = final_stop_accel(v_ego, output_a_target_unpulled, sm['modelV2'], a_prev)
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, False))
         caps.append("stop")

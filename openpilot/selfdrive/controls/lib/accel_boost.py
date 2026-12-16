@@ -1344,20 +1344,30 @@ class SlowHint:
 # ~0.5 mph. Below ~2 mph the model's own request fades to -0.45..-0.25 and the car crept at ~1 mph until then: route
 # 33 took 1.9-3.2 s from 3 mph to rest at three stops, ~1 s at two where the model braked firmly to the end. Under
 # FINAL_STOP_SPEED, while the model asks to slow and its plan has stopped within FINAL_STOP_TIME, the request is at
-# most FINAL_STOP_ACCEL
+# most FINAL_STOP_ACCEL, and no weaker than the braking already under way: the request doesn't rise through the last of
+# a stop. A stop braked at -1.1 was let up to -0.5 at 1 mph, and the car rolled on (drive 60 at 342 s: -0.84 to -0.26,
+# 1.2 s for the last 0.5 m/s). What a request gets there, drives 5f to 62, 0.6 to 1.0 m/s, no pedal: -0.5 gives -0.32,
+# -0.75 gives -0.59, -1.0 gives -0.91; from 1 m/s to rest took 1.9 to 3.0 s with the request eased to about -0.5, and
+# 0.9 to 1.3 s with it held near -1.0. Not rising while stopping is the stopping state's own rule, openpilot's
+# (longcontrol.py: the output only falls, to stopAccel) and the Mazda's (opendbc longcontrol.py). Carried no firmer
+# than FINAL_STOP_FIRMEST, the hold's own request, so one dip in the last metre can't latch a hard stop. Heuristics:
+# FINAL_STOP_SPEED, FINAL_STOP_TIME and FINAL_STOP_ACCEL
 FINAL_STOP_SPEED = 1.  # m/s
 FINAL_STOP_TIME = 2.  # s
 FINAL_STOP_PLAN_V = 0.3  # m/s, stopped
 FINAL_STOP_ACCEL = -0.5  # m/s^2
+FINAL_STOP_FIRMEST = -1.  # m/s^2, the Mazda's stopAccel
 FINAL_STOP_MOVING = 0.05  # m/s, at rest the hold has it
 
 
-def final_stop_accel(v_ego: float, model_accel: float, model) -> float | None:
-  """The cap on the request for the last of a stop, None for none"""
+def final_stop_accel(v_ego: float, model_accel: float, model, a_prev: float = 0.) -> float | None:
+  """The cap on the request for the last of a stop, None for none. a_prev: the request before this one"""
   times, speeds = np.array(model.velocity.t), np.array(model.velocity.x)
   if not len(times) or len(speeds) != len(times) or not FINAL_STOP_MOVING < v_ego < FINAL_STOP_SPEED or model_accel >= 0.:
     return None
-  return FINAL_STOP_ACCEL if float(np.interp(FINAL_STOP_TIME, times, speeds)) < FINAL_STOP_PLAN_V else None
+  if float(np.interp(FINAL_STOP_TIME, times, speeds)) >= FINAL_STOP_PLAN_V:
+    return None
+  return float(np.clip(a_prev, FINAL_STOP_FIRMEST, FINAL_STOP_ACCEL))
 
 
 def longitudinal_source(chosen: int, mpc_lead: bool, model_accel: float, pulled_accel: float, cruise_accel: float,
