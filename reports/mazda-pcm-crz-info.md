@@ -140,10 +140,17 @@ per batch, so they cannot show this delay.
 
 With `CanAlignFrame` set (`card` sets "539 0 20" for a Mazda with openpilot longitudinal), `pandad` moves its tick to
 land just after each radar frame, and polls again every 0.3 ms when it comes too soon
-([can_align.h](../openpilot/selfdrive/pandad/can_align.h)). In a simulation of the loop the wait drops from 5.0 ms
-median and 9.9 ms worst to 0.33 ms and 0.65 ms. The number of `can` messages does not change. Every 10 s `pandad`
-logs a line starting `can align:` with how many frames it saw in the first poll, by a retry, and missed. Whether the
-lost cycles go away is to be read from the next drive with `mazda_stock_op_scan.py`.
+([can_align.h](../openpilot/selfdrive/pandad/can_align.h)). In a simulation of the loop, with a read of the panda
+taking 0.7 ms, the frame is with openpilot 1.0 ms after it arrives (1.4 ms worst), against 5 ms and 10 ms unaligned.
+The number of `can` messages does not change. Every 10 s `pandad` logs a line starting `can align:` with how many
+frames it saw in the first poll, by a retry, and missed.
+
+The first version made things worse (drives 6e and 6f, 2026-12-16). It timed the frame from the end of a read, and a
+read takes 0.6 to 0.9 ms on the comma four, so each aligned poll came about 0.5 ms later than the last. The polls swept
+through the radar's whole period about three times a second, `pandad` ran at 97.5 Hz, and the copy was late in a burst
+several times a second: 26 and 11 brake-drop cycles in those two drives, against 2 and 3 in drives 61 and 62. The log
+lines said `locked` with nearly every frame in the first poll, which is what a sweep looks like. Times are now taken
+at the start of a read, and the test runs read times of 0.15, 0.7 and 1.2 ms and checks the tick rate. Not yet driven.
 
 ## What drive 60 showed
 
