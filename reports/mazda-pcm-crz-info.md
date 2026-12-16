@@ -132,6 +132,19 @@ the radar's frames carry stop bits (the first seconds of a stop it holds itself)
 | 12 ms | 84% | yes |
 | 16 ms | 45% | yes |
 
+**Where the copy's delay comes from, and the poll alignment** (branch `pandad-can-align`, road-untested, C++ not yet
+compiled). The radar's frame reaches openpilot in four steps: the panda queues it, `pandad` fetches the queue once per
+10 ms tick, publishes the batch as one `can` message, and `card` wakes on it and sends the copy in the same step. The
+fetch is the large, variable part: a frame that lands just after a poll waits almost 10 ms. The log's CAN times are one
+per batch, so they cannot show this delay.
+
+With `CanAlignFrame` set (`card` sets "539 0 20" for a Mazda with openpilot longitudinal), `pandad` moves its tick to
+land just after each radar frame, and polls again every 0.3 ms when it comes too soon
+([can_align.h](../openpilot/selfdrive/pandad/can_align.h)). In a simulation of the loop the wait drops from 5.0 ms
+median and 9.9 ms worst to 0.33 ms and 0.65 ms. The number of `can` messages does not change. Every 10 s `pandad`
+logs a line starting `can align:` with how many frames it saw in the first poll, by a retry, and missed. Whether the
+lost cycles go away is to be read from the next drive with `mazda_stock_op_scan.py`.
+
 ## What drive 60 showed
 
 `00000060--229d47376c`, 696 s, stock+OP armed throughout, 16,265 copies in 325 s of stock+OP.
