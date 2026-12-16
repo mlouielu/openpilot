@@ -28,7 +28,8 @@ SOURCE_COLORS = {
   'stop': (255, 60, 60),  # braking on through the last of a stop to the hold
   'hint': (255, 200, 60),  # the glide or stop asked for with RES
   'stock_op': (90, 220, 255),  # stock+OP: openpilot's acceleration goes out behind the live radar's frames
-  'stock_op_low': (255, 60, 60),  # and the PCM takes the radar's own frames often
+  'stock_op_ok': (120, 230, 140),  # its second line: the PCM follows the copy, pandad's polls held at the radar's frame
+  'stock_op_low': (255, 60, 60),  # and the PCM takes the radar's own frames often, or the polls aren't held there
   'stock_op_radar': (255, 170, 40),  # and the radar is braking hard: its command has priority
   'no_sbs': (255, 60, 60),  # the stock collision braking is switched off
   'net': (255, 140, 100),  # model-led: the safety net limiting the MPC's braking for a lead to the kinematic need
@@ -44,7 +45,7 @@ SOURCE_RIGHT = 56  # px from the camera view's right edge, clear of the confiden
 SOURCE_TOP = 12
 SOURCE_PAD = 6
 SOURCE_TAP_PAD = 24  # px around the label that still counts as a tap on it
-STOCK_OP_SHARE_LOW = 0.8  # under it the PCM status turns red and shows the share
+STOCK_OP_SHARE_LOW = 0.8  # under it the PCM status's second line turns red
 _source_rect: rl.Rectangle | None = None  # where the label was last drawn, None while it isn't
 _plan_rect: rl.Rectangle | None = None  # and the plan brake's
 
@@ -75,18 +76,20 @@ def long_source_tapped(pos) -> bool:
   return True
 
 
-def stock_op_status(stock_acc) -> tuple[str, str] | None:
-  """The PCM status line of stock+OP, (text, SOURCE_COLORS key), None while no copy goes out. Whose command the PCM
-  follows is read from its own ACCEL_REQUEST: nothing to say while it is openpilot's, the share once the radar's own
-  frames get through often, and a word while the radar's hard braking has priority"""
+def stock_op_status(stock_acc, can_align: str = 'off') -> list[tuple[str, str]]:
+  """The PCM status of stock+OP, two lines of (text, SOURCE_COLORS key), none while no copy goes out. The first names
+  the mode, or says that the radar's hard braking has priority. The second is how well the copy gets through: the
+  share of cycles the PCM followed it, read from its own ACCEL_REQUEST (-- while nothing tells the two commands
+  apart), and whether pandad's polls are held at the radar's frame (can_align, PandaState.canAlign), without which
+  the copy is late in stretches. Red for a low share or no sync"""
   if not stock_acc.radarShadow:
-    return None
-  if stock_acc.radarShadowPriority:
-    return "radar brake", 'stock_op_radar'
+    return []
   share = stock_acc.radarShadowPcmShare
-  if 0 <= share < STOCK_OP_SHARE_LOW:
-    return f"stock+OP {round(share * 100)}%", 'stock_op_low'
-  return "stock+OP", 'stock_op'
+  sync = can_align == 'sync'
+  ok = sync and not 0 <= share < STOCK_OP_SHARE_LOW
+  second = (f"{round(share * 100)}%" if share >= 0 else "--") + (" · sync" if sync else " · no sync")
+  first = ("radar brake", 'stock_op_radar') if stock_acc.radarShadowPriority else ("stock+OP", 'stock_op')
+  return [first, (second, 'stock_op_ok' if ok else 'stock_op_low')]
 
 
 def draw_long_source(rect: rl.Rectangle) -> None:
@@ -123,13 +126,12 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   r, g, b = SOURCE_COLORS['plan'] if mode else SOURCE_COLORS['cruise']
   rl.draw_text_ex(font, text, rl.Vector2(x, y), PLAN_FONT_SIZE, 0, rl.Color(r, g, b, round(255 * alpha)))
 
-  # under them, one small line each: stock+OP's PCM status while its copies go out, a warning while the radar has the
+  # under them, one small line each: stock+OP's PCM status (two) while its copies go out, a warning while the radar has the
   # bus with its collision braking (SBS) switched off, the reason to keep it alive, and the hint's state while one is
   # armed, whichever source is binding: the glide's seconds left, or the stop
   lines = []
-  status = stock_op_status(stock_acc)
-  if status is not None:
-    lines.append(status)
+  panda_states = ui_state.sm['pandaStates']
+  lines.extend(stock_op_status(stock_acc, str(panda_states[0].canAlign) if len(panda_states) > 0 else 'off'))
   if owner == 'stock' and stock_acc.sbsOff:
     lines.append(("no SBS", 'no_sbs'))
   hint = str(stock_acc.slowHint)
