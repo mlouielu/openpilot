@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "common/tests/native_test.h"
@@ -11,48 +13,63 @@ const double TICK = 0.01;
 // pandad's main loop against a panda that receives one periodic frame: how long each frame waited for its poll
 struct Loop {
   double period = 0.02;       // of the frame, by pandad's clock
+  std::function<double(double)> period_at;  // of the frame at a time, when set
   double jitter = 50e-6;      // of its arrival
   double work = 0.4e-3;       // the loop's other work per tick
-  double poll = 0.7e-3;       // one read of the panda
+  double poll_min = 0.7e-3;   // one read of the panda takes from poll_min to poll_max
+  double poll_max = 0.7e-3;
   bool silent = false;        // the frame has stopped
   bool end_timed = false;     // the first version's fault: a poll's time taken when its read was done
+  std::vector<double> stalls;  // pandad is held up stall before the first read at or after each of these
+  double stall = 12e-3;
   int in_sync = 0;            // of the seconds judged
   int judged = 0;
   int polls = 0;
   int ticks = 0;
+  std::vector<std::pair<bool, double>> seconds;  // per second judged: in sync, the longest wait
 
   // the frame is with openpilot within this of arriving: the read that had it, and one retry before it
-  double limit() const { return 2 * poll + CanAlign::RETRY_GAP + 0.5e-3; }
+  double limit() const { return 2 * poll_max + CanAlign::RETRY_GAP + 0.5e-3; }
 
-  // from start to start + seconds, the frame's first arrival first_arrival after start
-  std::vector<double> run(CanAlign &align, double seconds, double first_arrival, bool aligned = true, double start = 0.) {
+  // from start to start + seconds, the frame's first arrival first_arrival after start. (arrival, wait) per frame
+  std::vector<std::pair<double, double>> run(CanAlign &align, double duration, double first_arrival,
+                                             bool aligned = true, double start = 0.) {
     std::mt19937 gen(1);
     std::uniform_real_distribution<double> noise(-jitter, jitter);
-    std::vector<double> waits;
-    double now = start, next_tick = start + TICK, base = start + first_arrival, arrival = base;
-    seconds += start;
+    std::uniform_real_distribution<double> poll(poll_min, poll_max);
+    std::vector<std::pair<double, double>> waits;
+    double now = start, next_tick = start + TICK, base = start + first_arrival, arrival = base, worst = 0.;
+    double end = start + duration;
+    size_t next_stall = 0;
     auto read = [&]() {
-      double began = now;
-      now += poll;
+      if (next_stall < stalls.size() && now >= stalls[next_stall]) {
+        now += stall;
+        next_stall++;
+      }
+      double began = now, took = poll(gen);
+      now += took;
       polls++;
       bool seen = false;
-      while (arrival <= began + poll / 2) {  // what the panda had halfway through the read
+      while (arrival <= began + took / 2) {  // what the panda had halfway through the read
         if (!silent) {
           seen = true;
-          waits.push_back(now - arrival);
+          waits.emplace_back(arrival, now - arrival);
+          worst = std::max(worst, now - arrival);
         }
-        base += period;
+        base += period_at ? period_at(base) : period;
         arrival = base + noise(gen);
       }
       if (aligned) align.polled(end_timed ? now : began, seen);
     };
     double judged_at = now;
-    while (now < seconds) {
+    while (now < end) {
       if (aligned && ticks > 0 && ticks % 100 == 0) {
         align.judge(now - judged_at, 100);
         judged_at = now;
         judged++;
         in_sync += align.state() == CanAlign::SYNC;
+        seconds.emplace_back(align.state() == CanAlign::SYNC, worst);
+        worst = 0.;
       }
       ticks++;
       read();
@@ -75,8 +92,20 @@ double percentile(std::vector<double> v, double p) {
   return v[std::min(v.size() - 1, static_cast<size_t>(p * v.size()))];
 }
 
-std::vector<double> tail(const std::vector<double> &v, size_t skip) {
-  return std::vector<double>(v.begin() + skip, v.end());
+// the waits of the frames arriving after t
+std::vector<double> after(const std::vector<std::pair<double, double>> &waits, double t) {
+  std::vector<double> out;
+  for (const auto &w : waits) {
+    if (w.first > t) out.push_back(w.second);
+  }
+  return out;
+}
+
+// the waits from the n-th frame on
+std::vector<double> tail(const std::vector<std::pair<double, double>> &waits, size_t n) {
+  std::vector<double> out;
+  for (size_t i = n; i < waits.size(); i++) out.push_back(waits[i].second);
+  return out;
 }
 
 void test_spec() {
@@ -84,6 +113,7 @@ void test_spec() {
   CHECK(align.configure("") && !align.enabled());
   CHECK(align.configure("539 0 20") && align.enabled());
   CHECK(align.matches(539, 0) && !align.matches(539, 128) && !align.matches(540, 0));
+  CHECK(align.period() == 0.02);
   CHECK(!align.configure("539 0 25") && !align.enabled());  // not a whole number of ticks
   CHECK(!align.configure("539 0 5") && !align.enabled());   // faster than the ticks
   CHECK(!align.configure("539") && !align.enabled());
@@ -96,7 +126,7 @@ void test_unaligned_waits_up_to_a_tick() {
   CanAlign align(TICK);
   Loop loop;
   loop.period = 0.02001;
-  auto waits = loop.run(align, 60., 0.0031, false);
+  auto waits = tail(loop.run(align, 60., 0.0031, false), 0);
   CHECK(percentile(waits, 0.5) > 3e-3);
   CHECK(percentile(waits, 0.99) > 9e-3);
 }
@@ -108,9 +138,8 @@ void test_locks_on_from_any_phase() {
       CanAlign align(TICK);
       CHECK(align.configure("539 0 20"));
       Loop loop;
-      loop.poll = poll;
-      auto waits = loop.run(align, 10., first);
-      auto locked = tail(waits, 100);  // after the first 2 s
+      loop.poll_min = loop.poll_max = poll;
+      auto locked = tail(loop.run(align, 10., first), 100);  // after the first 2 s
       CHECK(align.locked());
       CHECK(percentile(locked, 1.) < loop.limit());
       CHECK(align.stats.missed == 0);
@@ -127,7 +156,7 @@ void test_sweeping_polls_are_not_in_sync() {
     CanAlign align(TICK);
     CHECK(align.configure("539 0 20"));
     Loop loop;
-    loop.poll = poll;
+    loop.poll_min = loop.poll_max = poll;
     loop.end_timed = true;
     loop.run(align, 10., 0.0031);
     CHECK(align.locked());
@@ -147,10 +176,24 @@ void test_follows_a_drifting_clock() {
     CHECK(align.configure("539 0 20"));
     Loop loop;
     loop.period = period;
-    auto waits = loop.run(align, 60., 0.0031);
-    auto locked = tail(waits, 100);
+    auto locked = tail(loop.run(align, 60., 0.0031), 100);
     CHECK(percentile(locked, 1.) < loop.limit());
     CHECK(align.stats.missed == 0);
+  }
+}
+
+void test_learns_a_slow_clock() {
+  // pandad's clock 2% slow: the frame comes every 20.4 ms on it, and the fitted period says so
+  for (double period : {0.0204, 0.0203}) {
+    CanAlign align(TICK);
+    CHECK(align.configure("539 0 20"));
+    Loop loop;
+    loop.period = period;
+    auto waits = loop.run(align, 20., 0.0031);
+    CHECK(std::abs(align.period() - period) < period * 5e-4);
+    CHECK(percentile(after(waits, 3.), 1.) < loop.limit());
+    CHECK(align.stats.missed == 0);
+    CHECK(loop.in_sync >= loop.judged - 3);
   }
 }
 
@@ -191,6 +234,7 @@ void test_a_frame_that_stops_costs_a_few_retries_then_nothing() {
   CHECK(!align.locked());
   CHECK(align.state() == CanAlign::NO_SYNC);
   CHECK(align.stats.missed == CanAlign::MAX_MISSES);
+  CHECK(align.period() == 0.02);  // the fitted period goes with the lock
   CHECK(quiet.polls > 495);
   CHECK(quiet.polls < 500 + CanAlign::MAX_MISSES * 12 + 20);  // retries for the first ten periods only
 
@@ -207,6 +251,7 @@ void test_can_align() {
   test_locks_on_from_any_phase();
   test_sweeping_polls_are_not_in_sync();
   test_follows_a_drifting_clock();
+  test_learns_a_slow_clock();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();
   test_a_frame_that_stops_costs_a_few_retries_then_nothing();

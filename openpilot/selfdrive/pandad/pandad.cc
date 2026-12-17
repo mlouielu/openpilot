@@ -388,9 +388,10 @@ void pandad_run(Panda *panda) {
     }
     if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {
       const CanAlign::Stats &s = align.stats;
-      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, %s, %s",
-           s.seen, s.first, s.bracketed, s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed,
-           align.locked() ? "locked" : "not locked", align.state() == CanAlign::SYNC ? "sync" : "no sync");
+      LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, %s, %s, "
+           "period %.3f ms", s.seen, s.first, s.bracketed, s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed,
+           align.locked() ? "locked" : "not locked", align.state() == CanAlign::SYNC ? "sync" : "no sync",
+           align.period() * 1e3);
       align.stats = {};
     }
 

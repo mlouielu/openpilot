@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <string>
+#include <utility>
 
 // Lines pandad's poll of the panda up with one periodic CAN frame, so that frame reaches openpilot within a fraction
 // of a millisecond of arriving, not up to a whole poll interval later.
@@ -16,8 +18,16 @@
 //   sooner. This is the early-late gate of a bang-bang phase detector (Alexander 1975, "Clock recovery from random
 //   binary signals"): only the sign of the error is known, and each sighting steps against it.
 // - Not there yet at an aligned poll: pandad polls again RETRY_GAP later, until it comes. The poll that had it is the
-//   late side of the gate, and the next aligned poll is planned one period after it: a first-order phase-locked loop
-//   (Gardner, Phaselock Techniques, 3rd ed. 2005).
+//   late side of the gate, and the next aligned poll is planned one period after it.
+//
+// The period is the frame's on pandad's clock, which isn't the nominal one when that clock runs off: drive 74's ran
+// up to 1.5% off for minutes after booting with a wrong date, and a fixed 20 ms then put every frame 0.3 ms off its
+// prediction. So the period is fitted: a least-squares line through the frames caught by a retry over the last
+// FIT_WINDOW, frame number against time. That makes the loop second order (Gardner, Phaselock Techniques, 3rd ed.
+// 2005): it follows a steady rate error with no lasting phase error, as clock-sync servos estimate frequency from a
+// window of timestamps (Mills, NTP; Moon, Skelly & Towsley, INFOCOM 1999). In TTCAN (ISO 11898-4) and FlexRay, nodes
+// likewise correct both offset and rate against a periodic reference on the bus. A fit outside RATE_MAX is clamped
+// there and marks the clock as off by more than is followed.
 //
 // All times are when a poll started. A read of the panda takes most of a millisecond on the comma four, and timing
 // from its end walked every aligned poll that much later than the last: the polls swept through the frame's whole
@@ -25,17 +35,20 @@
 //
 // So the poll hovers at the frame's arrival: caught at once, or one read later by a retry. A frame
 // that isn't there DUE_TIMEOUT after it was due is a miss; MAX_MISSES in a row and the lock is dropped, and with it the
-// retries, until the frame is seen again. Nothing here adds or drops a tick: only the ticks' phase moves, by up to
-// half a tick once while locking on and by about EARLY_STEP after.
+// retries and the fitted period, until the frame is seen again. Nothing here adds or drops a tick: only the ticks'
+// phase moves, by up to half a tick once while locking on and by about EARLY_STEP after.
 //
 // Whether the polls are held there is judged once a second (judge), and not from the lock: the first version said
 // locked through two drives while its polls swept. Held at the arrival, the early steps run into it every few frames
 // and a retry catches it (4 to 19 of 50 frames in the simulation, by how long a read takes); sweeping, no frame ever
 // needs one, and the ticks run slow. So: in sync while every frame was seen, SYNC_RETRIES_MIN to SYNC_RETRIES_MAX of
-// them by a retry, and the ticks within SYNC_RATE_TOL of their rate.
+// them by a retry, the fitted period within RATE_MAX, and the ticks within SYNC_RATE_TOL of the rate the fitted period
+// sets.
 //
-// The frame's period must be a whole number of ticks. Heuristics: the SYNC_ limits, EARLY_STEP, MARGIN, RETRY_GAP,
-// RETRY_FROM, DUE_TIMEOUT and MAX_MISSES
+// The frame's period must be a whole number of ticks. Derived: MAX_MISSES (twice the radar's longest gap seen, 106
+// ms), FIT_WINDOW (precise to about 0.01% from catches good to 0.3 ms, and follows a clock change within a second).
+// From the simulation: FIT_MIN, the SYNC_ limits. Heuristics: EARLY_STEP, MARGIN, RETRY_GAP, RETRY_FROM, DUE_TIMEOUT,
+// RATE_MAX (twice the worst seen)
 class CanAlign {
 public:
   static constexpr double EARLY_STEP = 0.25e-3;  // s
@@ -44,6 +57,9 @@ public:
   static constexpr double RETRY_FROM = 0.5e-3;   // s, before the arrival expected: a poll from here on waits for it
   static constexpr double DUE_TIMEOUT = 2.5e-3;      // s, after the arrival expected
   static constexpr int MAX_MISSES = 10;
+  static constexpr double FIT_WINDOW = 2.;  // s of catches the period is fitted over
+  static constexpr int FIT_MIN = 5;         // catches before a fit
+  static constexpr double RATE_MAX = 0.03;  // the fitted period is kept within this of the nominal one
   static constexpr double SYNC_RETRIES_MIN = 0.03;  // of the frames seen
   static constexpr double SYNC_RETRIES_MAX = 0.6;
   static constexpr double SYNC_RATE_TOL = 0.01;     // of the ticks' rate
@@ -75,6 +91,7 @@ public:
     address_ = address;
     bus_ = bus;
     period_ = std::round(ticks) * tick_;
+    reset_rate();
     enabled_ = true;
     return true;
   }
@@ -82,6 +99,7 @@ public:
   bool enabled() const { return enabled_; }
   bool locked() const { return locked_; }
   bool matches(long address, long src) const { return enabled_ && address == address_ && src == bus_; }
+  double period() const { return period_est_; }  // s, the frame's period on this clock as fitted
 
   // A poll of the panda that started at now (s) is done. seen: the frame was in what it returned
   void polled(double now, bool seen) {
@@ -89,13 +107,24 @@ public:
     if (seen) {
       stats.seen++;
       judged_.seen++;
-      if (retries_ > 0 && now - last_poll_ < DUE_TIMEOUT) {
-        expect_ = now - MARGIN + period_;
+      bool bracketed = retries_ > 0 && now - last_poll_ < DUE_TIMEOUT;
+      if (have_seen_ && locked_) {
+        frame_ += std::max(1L, std::lround((now - last_seen_) / period_est_));
+      } else {
+        reset_rate();
+      }
+      last_seen_ = now;
+      have_seen_ = true;
+      if (bracketed) {
+        catches_.emplace_back(frame_, now);
+        while (!catches_.empty() && now - catches_.front().second > FIT_WINDOW) catches_.pop_front();
+        if (catches_.size() >= static_cast<size_t>(FIT_MIN)) fit();
+        expect_ = now - MARGIN + period_est_;
         stats.bracketed++;
         judged_.bracketed++;
         stats.wait += now - last_poll_;
       } else {
-        expect_ = now - MARGIN - EARLY_STEP + period_;
+        expect_ = now - MARGIN - EARLY_STEP + period_est_;
         stats.first++;
       }
       locked_ = true;
@@ -105,8 +134,11 @@ public:
         stats.missed++;
         judged_.missed++;
         retries_ = 0;
-        expect_ += period_ * std::max(1., std::ceil((now - DUE_TIMEOUT - expect_) / period_));
-        if (++misses_ >= MAX_MISSES) locked_ = false;
+        expect_ += period_est_ * std::max(1., std::ceil((now - DUE_TIMEOUT - expect_) / period_est_));
+        if (++misses_ >= MAX_MISSES) {
+          locked_ = false;
+          reset_rate();
+        }
       } else {
         retries_++;
       }
@@ -125,15 +157,17 @@ public:
     return std::remainder(expect_ + MARGIN - next_tick, tick_);
   }
 
-  // Once every ticks ticks, which took elapsed (s): whether the polls were held at the frame's arrival through them
+  // Once every ticks ticks, which took elapsed (s): whether the polls were held at the frame's arrival through them.
+  // The ticks follow the frame, so they take the time the fitted period sets
   void judge(double elapsed, int ticks) {
     const Stats w = judged_;
     judged_ = {};
     if (!enabled_) return;
-    double expected = elapsed / period_;
+    double expected = elapsed / period_est_;
+    double tick_time = ticks * tick_ * period_est_ / period_;
     synced_ = locked_ && w.missed == 0 && w.seen >= 0.9 * expected - 1 && w.seen <= 1.1 * expected + 1 &&
               w.bracketed >= SYNC_RETRIES_MIN * w.seen && w.bracketed <= SYNC_RETRIES_MAX * w.seen &&
-              std::abs(elapsed - ticks * tick_) <= SYNC_RATE_TOL * ticks * tick_;
+              std::abs(elapsed - tick_time) <= SYNC_RATE_TOL * ticks * tick_ && !pinned_;
   }
 
   State state() const { return !enabled_ ? OFF : (synced_ ? SYNC : NO_SYNC); }
@@ -141,12 +175,40 @@ public:
   Stats stats;  // the caller's to read and clear
 
 private:
+  void reset_rate() {
+    period_est_ = period_;
+    frame_ = 0;
+    have_seen_ = false;
+    pinned_ = false;
+    catches_.clear();
+  }
+
+  // the period: the slope of a least-squares line through the catches, frame number against time
+  void fit() {
+    double n = catches_.size(), mf = 0., mt = 0.;
+    for (const auto &c : catches_) {
+      mf += c.first;
+      mt += c.second;
+    }
+    mf /= n;
+    mt /= n;
+    double sff = 0., sft = 0.;
+    for (const auto &c : catches_) {
+      sff += (c.first - mf) * (c.first - mf);
+      sft += (c.first - mf) * (c.second - mt);
+    }
+    if (sff <= 0.) return;
+    double slope = sft / sff, lo = period_ * (1 - RATE_MAX), hi = period_ * (1 + RATE_MAX);
+    pinned_ = !(lo < slope && slope < hi);
+    period_est_ = std::clamp(slope, lo, hi);
+  }
+
   const double tick_;
   std::string spec_;
   bool enabled_ = false;
   long address_ = 0;
   long bus_ = 0;
-  double period_ = 0.;
+  double period_ = 0.;      // nominal
 
   bool locked_ = false;
   bool synced_ = false;
@@ -155,4 +217,11 @@ private:
   double last_poll_ = 0.;
   int retries_ = 0;     // polls since the frame was due that didn't have it
   int misses_ = 0;
+
+  double period_est_ = 0.;  // fitted
+  bool pinned_ = false;     // the fit was outside RATE_MAX
+  long frame_ = 0;          // frames since the lock, counted at period_est_
+  double last_seen_ = 0.;
+  bool have_seen_ = false;
+  std::deque<std::pair<long, double>> catches_;  // (frame, time) of the frames caught by a retry
 };
