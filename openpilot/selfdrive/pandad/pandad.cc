@@ -383,7 +383,7 @@ void pandad_run(Panda *panda) {
         align_rejected = spec;
       }
       double now = seconds_since_boot();
-      align.judge(now - align_judged, 100);
+      align.judge(now - align_judged);
       align_judged = now;
     }
     if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {

@@ -63,7 +63,7 @@ struct Loop {
     double judged_at = now;
     while (now < end) {
       if (aligned && ticks > 0 && ticks % 100 == 0) {
-        align.judge(now - judged_at, 100);
+        align.judge(now - judged_at);
         judged_at = now;
         judged++;
         in_sync += align.state() == CanAlign::SYNC;
@@ -119,7 +119,7 @@ void test_spec() {
   CHECK(align.configure("") && !align.enabled());
   CHECK(align.shift(1.) == 0. && !align.waiting(1.));
   CHECK(align.state() == CanAlign::OFF);
-  align.judge(1., 100);
+  align.judge(1.);
   CHECK(align.state() == CanAlign::OFF);
 }
 
@@ -242,6 +242,17 @@ void test_a_stall_doesnt_move_the_poll() {
   CHECK(align.stats.rejected >= 1);
 }
 
+void test_stalls_dont_cost_sync() {
+  // an 18 ms stall every second costs pandad a whole tick each time, while the polls stay held: still in sync
+  CanAlign align(TICK);
+  CHECK(align.configure("539 0 20"));
+  Loop loop;
+  loop.stall = 18e-3;
+  for (int k = 1; k < 20; k++) loop.stalls.push_back(k + 0.5021);
+  loop.run(align, 20., 0.0031);
+  CHECK(loop.in_sync >= loop.judged - 1);
+}
+
 void test_every_tick_and_slower_frames() {
   for (const char *spec : {"539 0 10", "539 0 20", "539 0 100"}) {
     CanAlign align(TICK);
@@ -300,6 +311,7 @@ void test_can_align() {
   test_follows_route_74s_clock();
   test_beyond_the_period_limit_is_no_sync();
   test_a_stall_doesnt_move_the_poll();
+  test_stalls_dont_cost_sync();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();
   test_a_frame_that_stops_costs_a_few_retries_then_nothing();

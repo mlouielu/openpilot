@@ -54,9 +54,12 @@
 // Whether the polls are held there is judged once a second (judge), and not from the lock: the first version said
 // locked through two drives while its polls swept. Held at the arrival, the early steps run into it every few frames
 // and a retry catches it (4 to 19 of 50 frames in the simulation, by how long a read takes); sweeping, no frame ever
-// needs one, and the ticks run slow. So: in sync while every frame was seen, SYNC_RETRIES_MIN to SYNC_RETRIES_MAX of
-// them by a retry, the fitted period within RATE_MAX, and the ticks within SYNC_RATE_TOL of the rate the fitted period
-// sets.
+// needs one. So: in sync while every frame was seen, SYNC_RETRIES_MIN to SYNC_RETRIES_MAX of them by a retry, and the
+// fitted period within RATE_MAX. The ticks' rate isn't judged: a stall costs a whole tick while the polls stay held,
+// and that said no sync for nothing, while a sweep already shows as no retries and a clock beyond what's followed as
+// a pinned fit. The retry share is a weak test of how close the polls are held: it can't tell a hold within 2 ms from
+// one within 5, and a poll timed late by a whole read (the first version's fault) with reads over a millisecond held
+// at 4% retries while frames waited up to 10 ms. Measured arrival times would settle it.
 //
 // The frame's period must be a whole number of ticks. Derived: MAX_MISSES (twice the radar's longest gap seen, 106
 // ms), FIT_WINDOW (precise to about 0.01% from catches good to 0.3 ms, and follows a clock change within a second).
@@ -83,7 +86,6 @@ public:
   static constexpr int OUTLIER_RUN = 3;        // in a row, and it's taken
   static constexpr double SYNC_RETRIES_MIN = 0.03;  // of the frames seen
   static constexpr double SYNC_RETRIES_MAX = 0.6;
-  static constexpr double SYNC_RATE_TOL = 0.01;     // of the ticks' rate
 
   enum State { OFF = 0, NO_SYNC = 1, SYNC = 2 };  // as cereal's PandaState.CanAlign
 
@@ -199,17 +201,14 @@ public:
     return std::remainder(expect_ + MARGIN - next_tick, tick_);
   }
 
-  // Once every ticks ticks, which took elapsed (s): whether the polls were held at the frame's arrival through them.
-  // The ticks follow the frame, so they take the time the fitted period sets
-  void judge(double elapsed, int ticks) {
+  // Once about a second, the last call elapsed (s) ago: whether the polls were held at the frame's arrival since
+  void judge(double elapsed) {
     const Stats w = judged_;
     judged_ = {};
     if (!enabled_) return;
     double expected = elapsed / period_est_;
-    double tick_time = ticks * tick_ * period_est_ / period_;
     synced_ = locked_ && w.missed == 0 && w.seen >= 0.9 * expected - 1 && w.seen <= 1.1 * expected + 1 &&
-              w.bracketed >= SYNC_RETRIES_MIN * w.seen && w.bracketed <= SYNC_RETRIES_MAX * w.seen &&
-              std::abs(elapsed - tick_time) <= SYNC_RATE_TOL * ticks * tick_ && !pinned_;
+              w.bracketed >= SYNC_RETRIES_MIN * w.seen && w.bracketed <= SYNC_RETRIES_MAX * w.seen && !pinned_;
   }
 
   State state() const { return !enabled_ ? OFF : (synced_ ? SYNC : NO_SYNC); }
