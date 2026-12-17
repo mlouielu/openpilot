@@ -295,6 +295,7 @@ class MazdaAebReplay:
     self._read_t = float('-inf')
     self._request: tuple[int, int] | None = None
     self._request_t = float('-inf')
+    self._last_index = -1
 
   def on(self) -> bool:
     if not self.enabled:
@@ -315,6 +316,13 @@ class MazdaAebReplay:
       self._request_t = t
       self._request = parse_combo_request(self._params.get("MazdaCrzCtrlReplay"))
     return self._request
+
+  def set_index(self, index: int) -> None:
+    """Publish the current AEB ablation test_idx to MazdaCrzCtrlReplay for the UI to display."""
+    if not self.on() or index == self._last_index:
+      return
+    self._last_index = index
+    self._params.put_nonblocking("MazdaCrzCtrlReplay", str(index))
 
 
 class MazdaPlanBrake:
