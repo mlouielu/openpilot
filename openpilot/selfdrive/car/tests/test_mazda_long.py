@@ -2,7 +2,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
                                              SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
-                                             lead_distance_level
+                                             lead_distance_level, parse_combo_request
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
@@ -314,3 +314,13 @@ class TestMazdaLong:
     ml = MazdaLong(car.CarParams(brand="toyota", openpilotLongitudinalControl=True))
     ml.update([(DT_NS, [btns(more=True)])], False, False)
     assert not ml.enabled and not ml.want_openpilot
+
+
+class TestComboRequest:
+  def test_parses_sequence_and_index(self):
+    assert parse_combo_request("12 3") == (12, 3)
+    assert parse_combo_request(b"7 0") == (7, 0)
+
+  def test_absent_or_malformed_is_none(self):
+    for value in (None, "", "12", "a b", "1 2 3"):
+      assert parse_combo_request(value) is None

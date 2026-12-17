@@ -274,6 +274,17 @@ class MazdaRadarProbe:
     return self._on
 
 
+def parse_combo_request(value) -> tuple[int, int] | None:
+  """MazdaCrzCtrlReplay's "sequence index", None when absent or malformed"""
+  if isinstance(value, bytes):
+    value = value.decode(errors="replace")
+  try:
+    seq, index = (int(x) for x in str(value).split())
+  except (TypeError, ValueError):
+    return None
+  return seq, index
+
+
 class MazdaAebReplay:
   """MazdaAebReplay, developer only: with the radar silenced and nothing engaged, a CANCEL press replays the radar's
   candidate AEB pulse in openpilot's CRZ_INFO and CRZ_CTRL (opendbc aeb_replay.py), under 20 km/h. False off the Mazda"""
@@ -282,6 +293,8 @@ class MazdaAebReplay:
     self._params = params
     self._on = False
     self._read_t = float('-inf')
+    self._request: tuple[int, int] | None = None
+    self._request_t = float('-inf')
 
   def on(self) -> bool:
     if not self.enabled:
@@ -291,6 +304,17 @@ class MazdaAebReplay:
       self._read_t = t
       self._on = bool(self._params.get_bool("MazdaAebReplay"))
     return self._on
+
+  def combo_request(self) -> tuple[int, int] | None:
+    """The UI's latest CRZ_CTRL combination request (sequence, index), MazdaCrzCtrlReplay "sequence index", read at
+    10 Hz. None off the Mazda, with the switch off, or before any"""
+    if not self.on():
+      return None
+    t = time.monotonic()
+    if t - self._request_t > 0.1:
+      self._request_t = t
+      self._request = parse_combo_request(self._params.get("MazdaCrzCtrlReplay"))
+    return self._request
 
 
 class MazdaPlanBrake:

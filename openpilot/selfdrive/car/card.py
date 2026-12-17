@@ -229,6 +229,8 @@ class Car:
       self.CI.CC.radar_shadow_enabled = self.mazda_stock_acc.stock_op()
       # developer only: CANCEL replays the radar's candidate AEB pulse, only with the radar silenced and nothing engaged
       self.CI.CC.aeb_replay_enabled = self.mazda_aeb_replay.on()
+      # and the onroad button plays CRZ_CTRL's byte 5 and code combinations, one per press (CRZ_CTRL only)
+      self.CI.CC.crz_ctrl_replay_request = self.mazda_aeb_replay.combo_request()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
