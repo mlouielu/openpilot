@@ -35,6 +35,13 @@
 // the acquisition aid of a loop that's outrun (Gardner). The poll gets ahead, retries catch frames, the fit learns the
 // period, and with the drift gone the run of waiting frames ends and the step is EARLY_STEP again.
 //
+// A poll held up (pandad stalled, a slow read) finds the frame late, and taken as its time it would plan the next poll
+// that late and bend the fit. So a sighting more than OUTLIER_TOL after the arrival predicted says nothing about when
+// the frame came: the predicted timing is kept, the frame is numbered where it was predicted, and it stays out of the
+// fit. OUTLIER_RUN of them in a row and the frame really has moved, and it's taken. A sync that lands at an
+// implausible time is likewise ignored by cFS's scheduler rather than let pull the schedule. The drives stall rarely
+// (once in about 170 minutes of driving, more at start-up), so this is insurance.
+//
 // All times are when a poll started. A read of the panda takes most of a millisecond on the comma four, and timing
 // from its end walked every aligned poll that much later than the last: the polls swept through the frame's whole
 // period three times a second, at 97.5 ticks a second (drives 6e and 6f).
@@ -54,7 +61,9 @@
 // The frame's period must be a whole number of ticks. Derived: MAX_MISSES (twice the radar's longest gap seen, 106
 // ms), FIT_WINDOW (precise to about 0.01% from catches good to 0.3 ms, and follows a clock change within a second).
 // From the simulation: FIT_MIN, the SYNC_ limits, GEAR_RUN (a sensitivity sweep over 200 random time series: 3 held
-// a 2% fast clock to 2.4 ms, 5 or more let frames go late). Heuristics: EARLY_STEP, MARGIN, RETRY_GAP, RETRY_FROM,
+// a 2% fast clock to 2.4 ms, 5 or more let frames go late), OUTLIER_TOL (a normal catch lands up to a slow read, about
+// 1.15 ms, plus RETRY_GAP after the arrival: 1.25 ms and less let frames go late), OUTLIER_RUN (a stall up to 25 ms can
+// hold up two frames: 2 let frames go late). Heuristics: EARLY_STEP, MARGIN, RETRY_GAP, RETRY_FROM,
 // DUE_TIMEOUT, RATE_MAX (twice the worst seen), GEAR_MAX (a step about a read and a retry gap long, enough for drift
 // up to 10% before the fit takes over)
 class CanAlign {
@@ -70,6 +79,8 @@ public:
   static constexpr double RATE_MAX = 0.03;  // the fitted period is kept within this of the nominal one
   static constexpr int GEAR_RUN = 3;        // frames found waiting in a row, see above
   static constexpr int GEAR_MAX = 8;        // times EARLY_STEP at most
+  static constexpr double OUTLIER_TOL = 2e-3;  // s past the arrival predicted: a held-up poll, see above
+  static constexpr int OUTLIER_RUN = 3;        // in a row, and it's taken
   static constexpr double SYNC_RETRIES_MIN = 0.03;  // of the frames seen
   static constexpr double SYNC_RETRIES_MAX = 0.6;
   static constexpr double SYNC_RATE_TOL = 0.01;     // of the ticks' rate
@@ -81,6 +92,7 @@ public:
     int first = 0;      // in a tick's first poll
     int bracketed = 0;  // by a retry
     int missed = 0;
+    int rejected = 0;   // sightings taken as a held-up poll's
     double wait = 0.;   // s, summed over the bracketed ones: from the poll before to the poll that had it
   };
 
@@ -92,7 +104,7 @@ public:
     spec_ = spec;
     enabled_ = locked_ = synced_ = false;
     judged_ = {};
-    retries_ = misses_ = firsts_ = 0;
+    retries_ = misses_ = firsts_ = outliers_ = 0;
     long address = 0, bus = 0;
     double period_ms = 0.;
     if (sscanf(spec.c_str(), "%ld %ld %lf", &address, &bus, &period_ms) != 3) return spec.empty();
@@ -117,6 +129,23 @@ public:
     if (seen) {
       stats.seen++;
       judged_.seen++;
+      if (locked_ && now > expect_ + MARGIN + OUTLIER_TOL) {
+        if (++outliers_ < OUTLIER_RUN) {
+          stats.rejected++;
+          double predicted = expect_ + MARGIN;
+          if (have_seen_) {
+            // numbered from where it was predicted: from the held-up poll, the rounding counts a frame too many
+            frame_ += std::max(1L, std::lround((predicted - last_seen_) / period_est_));
+            last_seen_ = predicted;
+          }
+          expect_ += period_est_;
+          retries_ = misses_ = 0;
+          last_poll_ = now;
+          return;
+        }
+      } else {
+        outliers_ = 0;
+      }
       bool bracketed = retries_ > 0 && now - last_poll_ < DUE_TIMEOUT;
       if (have_seen_ && locked_) {
         frame_ += std::max(1L, std::lround((now - last_seen_) / period_est_));
@@ -231,6 +260,7 @@ private:
   int retries_ = 0;     // polls since the frame was due that didn't have it
   int misses_ = 0;
   int firsts_ = 0;      // frames in a row found waiting at the tick's first poll
+  int outliers_ = 0;    // sightings in a row past OUTLIER_TOL
 
   double period_est_ = 0.;  // fitted
   bool pinned_ = false;     // the fit was outside RATE_MAX

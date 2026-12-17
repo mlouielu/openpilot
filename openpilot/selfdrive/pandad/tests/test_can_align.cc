@@ -223,6 +223,25 @@ void test_beyond_the_period_limit_is_no_sync() {
   for (size_t i = 2; i < loop.seconds.size(); i++) CHECK(!loop.seconds[i].first);
 }
 
+void test_a_stall_doesnt_move_the_poll() {
+  // pandad held up 12 ms just before a frame arrives (3.0031 s, 5.0031 s, 7.0031 s): that frame waits it out, and the
+  // ones after are on time, the poll neither planned late from it nor the fit bent
+  CanAlign align(TICK);
+  CHECK(align.configure("539 0 20"));
+  Loop loop;
+  loop.stalls = {3.0021, 5.0021, 7.0021};
+  auto waits = loop.run(align, 10., 0.0031);
+  std::vector<double> next;
+  for (const auto &w : waits) {
+    for (double s : loop.stalls) {
+      if (w.first - s > 0.03 && w.first - s < 0.5) next.push_back(w.second);
+    }
+  }
+  CHECK(!next.empty());
+  CHECK(percentile(next, 1.) < loop.limit());
+  CHECK(align.stats.rejected >= 1);
+}
+
 void test_every_tick_and_slower_frames() {
   for (const char *spec : {"539 0 10", "539 0 20", "539 0 100"}) {
     CanAlign align(TICK);
@@ -280,6 +299,7 @@ void test_can_align() {
   test_follows_a_fast_clock();
   test_follows_route_74s_clock();
   test_beyond_the_period_limit_is_no_sync();
+  test_a_stall_doesnt_move_the_poll();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();
   test_a_frame_that_stops_costs_a_few_retries_then_nothing();
