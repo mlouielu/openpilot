@@ -113,6 +113,11 @@ void test_spec() {
   CHECK(align.configure("539 0 20") && align.enabled());
   CHECK(align.matches(539, 0) && !align.matches(539, 128) && !align.matches(540, 0));
   CHECK(align.period() == 0.02);
+  align.read_took(0.7e-3);
+  align.read_took(1.1e-3);
+  CHECK(align.stats.reads == 2);
+  CHECK(std::abs(align.stats.read_sum - 1.8e-3) < 1e-12);
+  CHECK(align.stats.read_max == 1.1e-3);
   CHECK(!align.configure("539 0 25") && !align.enabled());  // not a whole number of ticks
   CHECK(!align.configure("539 0 5") && !align.enabled());   // faster than the ticks
   CHECK(!align.configure("539") && !align.enabled());

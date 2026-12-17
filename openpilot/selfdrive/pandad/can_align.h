@@ -97,6 +97,9 @@ public:
     int missed = 0;
     int rejected = 0;   // sightings taken as a held-up poll's
     double wait = 0.;   // s, summed over the bracketed ones: from the poll before to the poll that had it
+    int reads = 0;      // of the panda, and how long they took (s): OUTLIER_TOL and DUE_TIMEOUT assume ~1 ms at most
+    double read_sum = 0.;
+    double read_max = 0.;
   };
 
   explicit CanAlign(double tick) : tick_(tick) {}
@@ -125,6 +128,14 @@ public:
   bool locked() const { return locked_; }
   bool matches(long address, long src) const { return enabled_ && address == address_ && src == bus_; }
   double period() const { return period_est_; }  // s, the frame's period on this clock as fitted
+
+  // A read of the panda took s
+  void read_took(double s) {
+    if (!enabled_) return;
+    stats.reads++;
+    stats.read_sum += s;
+    stats.read_max = std::max(stats.read_max, s);
+  }
 
   // A poll of the panda that started at now (s) is done. seen: the frame was in what it returned
   void polled(double now, bool seen) {

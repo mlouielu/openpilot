@@ -86,6 +86,7 @@ void can_recv(Panda *panda, PubMaster *pm, CanAlign *align) {
     while (true) {
       double start = seconds_since_boot();
       valid = panda->can_receive(raw_can_data) && valid;
+      align->read_took(seconds_since_boot() - start);
       bool seen = false;
       for (; checked < raw_can_data.size(); checked++) {
         seen = seen || align->matches(raw_can_data[checked].address, raw_can_data[checked].src);
@@ -389,10 +390,10 @@ void pandad_run(Panda *panda) {
     if (rk.frame() % 1000 == 0 && align.stats.seen + align.stats.missed > 0) {
       const CanAlign::Stats &s = align.stats;
       LOGW("can align: %d seen, %d in the first poll, %d by a retry (%.2f ms after the poll before), %d missed, "
-           "%d held up, %s, %s, period %.3f ms", s.seen, s.first, s.bracketed,
+           "%d held up, %s, %s, period %.3f ms, reads %.2f ms mean, %.2f max", s.seen, s.first, s.bracketed,
            s.bracketed > 0 ? s.wait / s.bracketed * 1e3 : 0., s.missed, s.rejected,
            align.locked() ? "locked" : "not locked", align.state() == CanAlign::SYNC ? "sync" : "no sync",
-           align.period() * 1e3);
+           align.period() * 1e3, s.reads > 0 ? s.read_sum / s.reads * 1e3 : 0., s.read_max * 1e3);
       align.stats = {};
     }
 
