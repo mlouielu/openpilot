@@ -1,5 +1,8 @@
+import time
+
 import numpy as np
 import raylib_nb as rl
+from opendbc.car.mazda.aeb_replay import CRZ_CTRL_COMBOS, REPLAY_MAX_SPEED
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
@@ -55,8 +58,77 @@ def _hit(r: rl.Rectangle | None, pos, pad_y: float) -> bool:
                             r.y - pad_y <= pos.y <= r.y + r.height + pad_y)
 
 
+# developer only, with MazdaAebReplay on: a large button that plays CRZ_CTRL's byte 5 and code combinations, one per
+# press, and shows the one the next press plays (opendbc aeb_replay.CRZ_CTRL_COMBOS)
+COMBO_BUTTON_W, COMBO_BUTTON_H, COMBO_BUTTON_MARGIN = 250, 92, 16
+_combo_rect: rl.Rectangle | None = None
+_combo_index = 0
+_combo_seq = int(time.monotonic() * 1000) % 1_000_000_000  # a fresh start, never a request left from before
+_combo_playing: tuple[int, float] | None = None  # (index, monotonic end) of the one last asked for
+_combo_switch = (False, float('-inf'))  # MazdaAebReplay, read once a second
+
+
+def _combo_switch_on() -> bool:
+  global _combo_switch
+  t = time.monotonic()
+  if t - _combo_switch[1] > 1.:
+    _combo_switch = (ui_state.params.get_bool("MazdaAebReplay"), t)
+  return _combo_switch[0]
+
+
+def _combo_allowed() -> bool:
+  """as the car controller allows it: openpilot has the radar's msgs, nothing engaged, slow, no gas"""
+  cs = ui_state.sm["carState"]
+  return (str(ui_state.sm["stockAcc"].owner) == "openpilot" and not ui_state.engaged and
+          cs.vEgo <= REPLAY_MAX_SPEED and not cs.gasPressed)
+
+
+def combo_button_tapped(pos) -> bool:
+  """A tap on the CRZ_CTRL button plays the combination it shows and moves it on to the next"""
+  global _combo_index, _combo_seq, _combo_playing
+  if not _hit(_combo_rect, pos, 0):
+    return False
+  now = time.monotonic()
+  if _combo_allowed() and (_combo_playing is None or now >= _combo_playing[1]):
+    _combo_seq += 1
+    ui_state.params.put("MazdaCrzCtrlReplay", f"{_combo_seq} {_combo_index}")
+    _combo_playing = (_combo_index, now + CRZ_CTRL_COMBOS[_combo_index][2])
+    _combo_index = (_combo_index + 1) % len(CRZ_CTRL_COMBOS)
+  return True
+
+
+def draw_combo_button(rect: rl.Rectangle) -> None:
+  """The CRZ_CTRL button in the camera view's lower left, while MazdaAebReplay is on"""
+  global _combo_rect
+  _combo_rect = None
+  if not (ui_state.started and _combo_switch_on()):
+    return
+  now = time.monotonic()
+  playing = _combo_playing is not None and now < _combo_playing[1]
+  allowed = _combo_allowed()
+  _combo_rect = rl.Rectangle(rect.x + COMBO_BUTTON_MARGIN, rect.y + rect.height - COMBO_BUTTON_MARGIN - COMBO_BUTTON_H,
+                             COMBO_BUTTON_W, COMBO_BUTTON_H)
+  alpha = 1.0 if allowed else 0.45
+  fill = (150, 60, 40) if playing else (30, 40, 50)
+  rl.draw_rectangle_rounded(_combo_rect, 0.25, 8, rl.Color(*fill, round(220 * alpha)))
+  rl.draw_rectangle_rounded_lines_ex(_combo_rect, 0.25, 8, 2, rl.Color(255, 255, 255, round(140 * alpha)))
+  index = _combo_playing[0] if playing else _combo_index
+  byte5, code, seconds, name = CRZ_CTRL_COMBOS[index]
+  bold, regular = gui_app.font(FontWeight.SEMI_BOLD), gui_app.font(FontWeight.ROMAN)
+  white = rl.Color(255, 255, 255, round(255 * alpha))
+  dim = rl.Color(255, 255, 255, round(170 * alpha))
+  x, y = _combo_rect.x + 14, _combo_rect.y + 8
+  head = f"{'playing' if playing else f'{index + 1}/{len(CRZ_CTRL_COMBOS)}'}   CRZ_CTRL"
+  rl.draw_text_ex(regular, head, rl.Vector2(x, y), 20, 0, dim)
+  rl.draw_text_ex(bold, f"0x{byte5:02X}  ·  code {code}", rl.Vector2(x, y + 24), 30, 0, white)
+  left = f"{_combo_playing[1] - now:.1f} s left" if playing else f"{seconds:g} s  ·  {name}" if allowed else "not allowed now"
+  rl.draw_text_ex(regular, left, rl.Vector2(x, y + 58), 20, 0, dim)
+
+
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
+  if combo_button_tapped(pos):
+    return True
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):
     mode = ui_state.sm["longitudinalSource"].planBrakeMode
