@@ -322,7 +322,7 @@ class MazdaAebReplay:
     if not self.on() or index == self._last_index:
       return
     self._last_index = index
-    self._params.put_nonblocking("MazdaCrzCtrlReplay", str(index))
+    self._params.put("MazdaCrzCtrlReplay", str(index), block=False)
 
 
 class MazdaPlanBrake:
