@@ -62,12 +62,13 @@
 // at 4% retries while frames waited up to 10 ms. Measured arrival times would settle it.
 //
 // The frame's period must be a whole number of ticks. Derived: MAX_MISSES (twice the radar's longest gap seen, 106
-// ms), FIT_WINDOW (precise to about 0.01% from catches good to 0.3 ms, and follows a clock change within a second).
+// ms), DUE_TIMEOUT (the gear's largest step, 2 ms, plus a slow read: a poll that far early must still wait the frame
+// out; in the sensitivity sweep 2.25 ms and less let frames go late), FIT_WINDOW (precise to about 0.01% from catches good to 0.3 ms, and follows a clock change within a second).
 // From the simulation: FIT_MIN, the SYNC_ limits, GEAR_RUN (a sensitivity sweep over 200 random time series: 3 held
 // a 2% fast clock to 2.4 ms, 5 or more let frames go late), OUTLIER_TOL (a normal catch lands up to a slow read, about
 // 1.15 ms, plus RETRY_GAP after the arrival: 1.25 ms and less let frames go late), OUTLIER_RUN (a stall up to 25 ms can
 // hold up two frames: 2 let frames go late). Heuristics: EARLY_STEP, MARGIN, RETRY_GAP, RETRY_FROM,
-// DUE_TIMEOUT, RATE_MAX (twice the worst seen), GEAR_MAX (a step about a read and a retry gap long, enough for drift
+// RATE_MAX (twice the worst seen), GEAR_MAX (a step about a read and a retry gap long, enough for drift
 // up to 10% before the fit takes over)
 class CanAlign {
 public:
@@ -75,7 +76,7 @@ public:
   static constexpr double MARGIN = 0.2e-3;       // s, the aligned poll is planned this long after the arrival expected
   static constexpr double RETRY_GAP = 0.3e-3;    // s, from the end of a poll to the next while the frame is due
   static constexpr double RETRY_FROM = 0.5e-3;   // s, before the arrival expected: a poll from here on waits for it
-  static constexpr double DUE_TIMEOUT = 2.5e-3;      // s, after the arrival expected
+  static constexpr double DUE_TIMEOUT = 3e-3;    // s, after the arrival expected
   static constexpr int MAX_MISSES = 10;
   static constexpr double FIT_WINDOW = 2.;  // s of catches the period is fitted over
   static constexpr int FIT_MIN = 5;         // catches before a fit

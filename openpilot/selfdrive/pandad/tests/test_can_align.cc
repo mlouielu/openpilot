@@ -253,6 +253,20 @@ void test_stalls_dont_cost_sync() {
   CHECK(loop.in_sync >= loop.judged - 1);
 }
 
+void test_a_clock_step_with_slow_reads() {
+  // pandad's clock jumps 2% fast with reads of 1 to 1.4 ms: the gear's 2 ms steps put the poll that far early, and the
+  // retries must still wait the frame out
+  CanAlign align(TICK);
+  CHECK(align.configure("539 0 20"));
+  Loop loop;
+  loop.period_at = [](double t) { return t < 5. ? 0.02 : 0.0196; };
+  loop.poll_min = 1.0e-3;
+  loop.poll_max = 1.4e-3;
+  auto waits = loop.run(align, 15., 0.0031);
+  CHECK(align.stats.missed == 0);
+  CHECK(percentile(after(waits, 3.), 1.) < loop.limit());
+}
+
 void test_every_tick_and_slower_frames() {
   for (const char *spec : {"539 0 10", "539 0 20", "539 0 100"}) {
     CanAlign align(TICK);
@@ -312,6 +326,7 @@ void test_can_align() {
   test_beyond_the_period_limit_is_no_sync();
   test_a_stall_doesnt_move_the_poll();
   test_stalls_dont_cost_sync();
+  test_a_clock_step_with_slow_reads();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();
   test_a_frame_that_stops_costs_a_few_retries_then_nothing();
