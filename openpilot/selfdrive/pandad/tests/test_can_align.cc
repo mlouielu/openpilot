@@ -19,7 +19,6 @@ struct Loop {
   double poll_min = 0.7e-3;   // one read of the panda takes from poll_min to poll_max
   double poll_max = 0.7e-3;
   bool silent = false;        // the frame has stopped
-  bool end_timed = false;     // the first version's fault: a poll's time taken when its read was done
   std::vector<double> stalls;  // pandad is held up stall before the first read at or after each of these
   double stall = 12e-3;
   int in_sync = 0;            // of the seconds judged
@@ -59,7 +58,7 @@ struct Loop {
         base += period_at ? period_at(base) : period;
         arrival = base + noise(gen);
       }
-      if (aligned) align.polled(end_timed ? now : began, seen);
+      if (aligned) align.polled(began, seen);
     };
     double judged_at = now;
     while (now < end) {
@@ -119,6 +118,9 @@ void test_spec() {
   CHECK(!align.configure("539") && !align.enabled());
   CHECK(align.configure("") && !align.enabled());
   CHECK(align.shift(1.) == 0. && !align.waiting(1.));
+  CHECK(align.state() == CanAlign::OFF);
+  align.judge(1., 100);
+  CHECK(align.state() == CanAlign::OFF);
 }
 
 void test_unaligned_waits_up_to_a_tick() {
@@ -150,25 +152,6 @@ void test_locks_on_from_any_phase() {
   }
 }
 
-void test_sweeping_polls_are_not_in_sync() {
-  // drives 6e and 6f: locked, every frame in the first poll, 97.5 ticks a second
-  for (double poll : {0.4e-3, 0.7e-3, 1.2e-3}) {
-    CanAlign align(TICK);
-    CHECK(align.configure("539 0 20"));
-    Loop loop;
-    loop.poll_min = loop.poll_max = poll;
-    loop.end_timed = true;
-    loop.run(align, 10., 0.0031);
-    CHECK(align.locked());
-    CHECK(loop.ticks < 995);
-    CHECK(loop.in_sync == 0);
-  }
-  CanAlign off(TICK);
-  CHECK(off.state() == CanAlign::OFF);
-  off.judge(1., 100);
-  CHECK(off.state() == CanAlign::OFF);
-}
-
 void test_follows_a_drifting_clock() {
   // 500 ppm between the radar's clock and pandad's, far more than two crystals differ by
   for (double period : {0.02001, 0.01999}) {
@@ -195,6 +178,49 @@ void test_learns_a_slow_clock() {
     CHECK(align.stats.missed == 0);
     CHECK(loop.in_sync >= loop.judged - 3);
   }
+}
+
+void test_follows_a_fast_clock() {
+  // pandad's clock 2% fast: frames come 0.4 ms earlier than a 20 ms prediction, more than the early step. The gear
+  // gets the poll ahead of them and the fit learns 19.6 ms
+  for (double period : {0.0196, 0.0197}) {
+    CanAlign align(TICK);
+    CHECK(align.configure("539 0 20"));
+    Loop loop;
+    loop.period = period;
+    auto waits = loop.run(align, 20., 0.0031);
+    CHECK(std::abs(align.period() - period) < period * 5e-4);
+    CHECK(percentile(after(waits, 3.), 1.) < loop.limit());
+    CHECK(align.stats.missed == 0);
+    CHECK(loop.in_sync >= loop.judged - 3);
+  }
+}
+
+void test_follows_route_74s_clock() {
+  // the frames counted per 20 s of pandad's clock in route 74's first 260 s: its clock ran from 1.5% fast to 1% slow
+  const std::vector<int> counts = {997, 1000, 1000, 1015, 995, 994, 999, 1000, 990, 1005, 1004, 1000, 1001};
+  CanAlign align(TICK);
+  CHECK(align.configure("539 0 20"));
+  Loop loop;
+  loop.period_at = [&](double t) {
+    return 20. / counts[std::min(static_cast<size_t>(t / 20.), counts.size() - 1)];
+  };
+  loop.poll_min = 0.6e-3;
+  loop.poll_max = 0.9e-3;
+  auto waits = loop.run(align, 260., 0.0031);
+  CHECK(percentile(after(waits, 3.), 1.) < loop.limit());
+  CHECK(align.stats.missed == 0);
+  CHECK(loop.in_sync >= loop.judged - 3);
+}
+
+void test_beyond_the_period_limit_is_no_sync() {
+  // 4% fast, beyond RATE_MAX: the fit is pinned, and that's no sync once there are catches to fit
+  CanAlign align(TICK);
+  CHECK(align.configure("539 0 20"));
+  Loop loop;
+  loop.period = 0.0192;
+  loop.run(align, 20., 0.0031);
+  for (size_t i = 2; i < loop.seconds.size(); i++) CHECK(!loop.seconds[i].first);
 }
 
 void test_every_tick_and_slower_frames() {
@@ -249,9 +275,11 @@ void test_can_align() {
   test_spec();
   test_unaligned_waits_up_to_a_tick();
   test_locks_on_from_any_phase();
-  test_sweeping_polls_are_not_in_sync();
   test_follows_a_drifting_clock();
   test_learns_a_slow_clock();
+  test_follows_a_fast_clock();
+  test_follows_route_74s_clock();
+  test_beyond_the_period_limit_is_no_sync();
   test_every_tick_and_slower_frames();
   test_ticks_keep_their_rate();
   test_a_frame_that_stops_costs_a_few_retries_then_nothing();
