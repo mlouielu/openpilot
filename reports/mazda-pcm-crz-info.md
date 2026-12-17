@@ -158,6 +158,25 @@ followed the copy with `sync` or `no sync`, green when both are good and red for
 a retry, and the ticks within 1% of 100 Hz. It is not the lock: the first version stayed locked while sweeping, with
 no retries and slow ticks. The limits are heuristics from the simulation.
 
+**The second-order alignment** (2026-12-16, after routes 74 and 75). Route 74 booted with the device clock at a wrong
+date, and while it was being corrected the frames of every ECU, the radar's included, came up to 1.5% faster or slower
+on that clock. The tracker assumed exactly 20 ms, so each frame landed up to 0.3 ms off its prediction, and when that
+pointed early the 0.25 ms early step couldn't keep up. Now:
+
+- the period is fitted, a least-squares line through the frames caught by a retry over the last 2 s;
+- after a run of frames found waiting the early step doubles, up to 2 ms, so retries keep catching frames to fit;
+- a sighting more than 2 ms after its predicted time is taken as a held-up poll and ignored for timing and the fit;
+- sync no longer judges the tick rate, which a stall tripped while the polls stayed held;
+- the retries wait 3 ms, past the gear's largest step plus a slow read;
+- the log line gives the fitted period, the held-up sightings and the reads' mean and longest time.
+
+Simulated over 200 random 60 s time series (clock errors to 2%, stalls, radar outages): no frame waited over 7 ms
+outside stalls and outages, against 299 late in a replay of route 74's clock with the old tracker. A sensitivity sweep
+set the outlier threshold, the due timeout and the gear's run; both thresholds rest on a read taking about 1 ms at
+most, which the log line now checks. The sync check's retry share can't tell a hold within 2 ms from one within 5;
+measured arrival times (the panda timestamping the frame) would. `pandad` itself stalled once in about 170 minutes of
+driving over 16 routes, more at start-up. Not compiled or driven yet.
+
 ## What drive 60 showed
 
 `00000060--229d47376c`, 696 s, stock+OP armed throughout, 16,265 copies in 325 s of stock+OP.
