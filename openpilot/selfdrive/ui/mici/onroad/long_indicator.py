@@ -165,30 +165,55 @@ def draw_combo_button(rect: rl.Rectangle) -> None:
   cancel = "0x440 combos (moving)" if _cancel_moving_on() else AEB_ABLATION_SUITE[_read_aeb_idx()].test_id
   rl.draw_text_ex(regular, f"CANCEL: {cancel}", rl.Vector2(x, y + 84), 20, 0, dim)
 
-_stop_test = (0, float('-inf'))  # MazdaStopInterleaveTest, read once a second
+# developer only: MazdaStopInterleaveTest. Shown once the param is set this drive (cleared at every start), 0 too, and a
+# tap cycles it off -> STOPPING 0 -> duplicate -> off
+STOP_TEST_FONT_SIZE, STOP_TEST_PAD = 28, 14
+_stop_test: tuple[int | None, float] = (None, float('-inf'))  # (MazdaStopInterleaveTest, monotonic read time)
+_stop_rect: rl.Rectangle | None = None
 
 
-def draw_stop_test_label(rect: rl.Rectangle) -> None:
-  """Developer only: while MazdaStopInterleaveTest is set, which variant runs at openpilot's next stop (radar silenced)"""
+def _read_stop_test() -> int | None:
   global _stop_test
   t = time.monotonic()
   if t - _stop_test[1] > 1.:
     v = ui_state.params.get("MazdaStopInterleaveTest")
-    _stop_test = (v if v in STOP_INTERLEAVE_NAMES else 0, t)
-  if not (ui_state.started and _stop_test[0]):
+    _stop_test = (None if v is None else v if v in STOP_INTERLEAVE_NAMES else 0, t)
+  return _stop_test[0]
+
+
+def draw_stop_test_label(rect: rl.Rectangle) -> None:
+  """The variant that runs at openpilot's next stop with the radar silenced, in the camera view's top right"""
+  global _stop_rect
+  _stop_rect = None
+  variant = _read_stop_test()
+  if not ui_state.started or variant is None:
     return
-  text = f"STOP TEST: {STOP_INTERLEAVE_NAMES[_stop_test[0]]}"
+  text = f"STOP TEST: {STOP_INTERLEAVE_NAMES.get(variant, 'off')}"
   font = gui_app.font(FontWeight.SEMI_BOLD)
-  size = measure_text_cached(font, text, 24)
-  box = rl.Rectangle(rect.x + rect.width - size.x - 2 * COMBO_BUTTON_MARGIN - 16, rect.y + COMBO_BUTTON_MARGIN,
-                     size.x + 16, size.y + 10)
-  rl.draw_rectangle_rounded(box, 0.3, 8, rl.Color(150, 60, 40, 220))
-  rl.draw_text_ex(font, text, rl.Vector2(box.x + 8, box.y + 5), 24, 0, rl.WHITE)
+  size = measure_text_cached(font, text, STOP_TEST_FONT_SIZE)
+  _stop_rect = rl.Rectangle(rect.x + rect.width - size.x - 2 * STOP_TEST_PAD - COMBO_BUTTON_MARGIN,
+                            rect.y + COMBO_BUTTON_MARGIN, size.x + 2 * STOP_TEST_PAD, size.y + STOP_TEST_PAD)
+  fill = (150, 60, 40) if variant else (30, 40, 50)
+  rl.draw_rectangle_rounded(_stop_rect, 0.3, 8, rl.Color(*fill, 220))
+  rl.draw_rectangle_rounded_lines_ex(_stop_rect, 0.3, 8, 2, rl.Color(255, 255, 255, 140))
+  rl.draw_text_ex(font, text, rl.Vector2(_stop_rect.x + STOP_TEST_PAD, _stop_rect.y + STOP_TEST_PAD / 2),
+                  STOP_TEST_FONT_SIZE, 0, rl.WHITE)
+
+
+def stop_test_tapped(pos) -> bool:
+  """A tap on the label moves the stop test on to the next variant"""
+  global _stop_test
+  if not _hit(_stop_rect, pos, 0) or _stop_test[0] is None:
+    return False
+  nxt = (_stop_test[0] + 1) % (len(STOP_INTERLEAVE_NAMES) + 1)
+  ui_state.params.put("MazdaStopInterleaveTest", nxt)
+  _stop_test = (nxt, time.monotonic())
+  return True
 
 
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
-  if combo_button_tapped(pos):
+  if combo_button_tapped(pos) or stop_test_tapped(pos):
     return True
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):
