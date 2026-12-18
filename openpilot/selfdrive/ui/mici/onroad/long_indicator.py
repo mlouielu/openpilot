@@ -58,10 +58,13 @@ def _hit(r: rl.Rectangle | None, pos, pad_y: float) -> bool:
                             r.y - pad_y <= pos.y <= r.y + r.height + pad_y)
 
 
-# developer only, with MazdaAebReplay on: a large button that plays CRZ_CTRL's byte 5 and code combinations, one per
-# press, and shows the one the next press plays (opendbc aeb_replay.CRZ_CTRL_COMBOS)
-# developer only, with MazdaAebReplay on: shows which AEB ablation test case CANCEL will run next
-COMBO_BUTTON_W, COMBO_BUTTON_H, COMBO_BUTTON_MARGIN = 250, 92, 16
+# developer only, with MazdaAebReplay on: a large button that plays CRZ_CTRL's display combinations, one per tap, and
+# shows the one the next tap plays (opendbc aeb_replay.CRZ_CTRL_COMBOS), with the AEB case CANCEL runs next below
+COMBO_BUTTON_W, COMBO_BUTTON_H, COMBO_BUTTON_MARGIN = 300, 118, 16
+_combo_rect: rl.Rectangle | None = None
+_combo_index = 0
+_combo_seq = int(time.monotonic() * 1000) % 1_000_000_000  # a fresh start, never a request left from before
+_combo_playing: tuple[int, float] | None = None  # (index, monotonic end) of the one last asked for
 _combo_switch = (False, float('-inf'))  # MazdaAebReplay, read once a second
 _aeb_idx = (0, float('-inf'))  # (test_idx, monotonic read time)
 
@@ -95,32 +98,62 @@ def _read_aeb_idx() -> int:
 
 
 def combo_button_tapped(pos) -> bool:
-  return False  # read-only now; CANCEL triggers the replay
+  """A tap on the button plays the CRZ_CTRL combination it shows and moves it on to the next"""
+  global _combo_index, _combo_seq, _combo_playing
+  if not _hit(_combo_rect, pos, 0):
+    return False
+  now = time.monotonic()
+  if _combo_allowed() and (_combo_playing is None or now >= _combo_playing[1]):
+    _combo_seq += 1
+    ui_state.params.put("MazdaCrzCtrlCombo", f"{_combo_seq} {_combo_index}")
+    _combo_playing = (_combo_index, now + CRZ_CTRL_COMBOS[_combo_index].seconds)
+    _combo_index = (_combo_index + 1) % len(CRZ_CTRL_COMBOS)
+  return True
+
+
+def _combo_bits(c) -> str:
+  parts = [f"msg {c.msg}/{c.code}"] if (c.msg or c.code) else []
+  if c.hands:
+    parts.append(f"hands {c.hands}")
+  if c.flags:
+    parts.append(" ".join(f"b{n}" for n in range(64) if c.flags >> n & 1))
+  return "  ".join(parts)
 
 
 def draw_combo_button(rect: rl.Rectangle) -> None:
-  """Shows which AEB ablation case CANCEL will run next, while MazdaAebReplay is on"""
+  """The CRZ_CTRL button in the camera view's lower left, while MazdaAebReplay is on"""
+  global _combo_rect
+  _combo_rect = None
   if not (ui_state.started and _combo_switch_on()):
     return
-  idx = _read_aeb_idx()
-  tc = AEB_ABLATION_SUITE[idx]
+  now = time.monotonic()
+  playing = _combo_playing is not None and now < _combo_playing[1]
   allowed = _combo_allowed()
-  r = rl.Rectangle(rect.x + COMBO_BUTTON_MARGIN, rect.y + rect.height - COMBO_BUTTON_MARGIN - COMBO_BUTTON_H,
-                   COMBO_BUTTON_W, COMBO_BUTTON_H)
+  _combo_rect = rl.Rectangle(rect.x + COMBO_BUTTON_MARGIN, rect.y + rect.height - COMBO_BUTTON_MARGIN - COMBO_BUTTON_H,
+                             COMBO_BUTTON_W, COMBO_BUTTON_H)
   alpha = 1.0 if allowed else 0.45
-  rl.draw_rectangle_rounded(r, 0.25, 8, rl.Color(30, 40, 50, round(220 * alpha)))
-  rl.draw_rectangle_rounded_lines_ex(r, 0.25, 8, 2, rl.Color(255, 255, 255, round(140 * alpha)))
+  fill = (150, 60, 40) if playing else (30, 40, 50)
+  rl.draw_rectangle_rounded(_combo_rect, 0.25, 8, rl.Color(*fill, round(220 * alpha)))
+  rl.draw_rectangle_rounded_lines_ex(_combo_rect, 0.25, 8, 2, rl.Color(255, 255, 255, round(140 * alpha)))
+  index = _combo_playing[0] if playing else _combo_index
+  combo = CRZ_CTRL_COMBOS[index]
   bold, regular = gui_app.font(FontWeight.SEMI_BOLD), gui_app.font(FontWeight.ROMAN)
   white = rl.Color(255, 255, 255, round(255 * alpha))
   dim = rl.Color(255, 255, 255, round(170 * alpha))
-  x, y = r.x + 14, r.y + 8
-  rl.draw_text_ex(regular, f"{idx + 1}/{len(AEB_ABLATION_SUITE)}   CANCEL TEST", rl.Vector2(x, y), 20, 0, dim)
-  rl.draw_text_ex(bold, tc.test_id, rl.Vector2(x, y + 26), 24, 0, white)
-  sub = "press CANCEL" if allowed else "not allowed now"
-  rl.draw_text_ex(regular, sub, rl.Vector2(x, y + 58), 20, 0, dim)
+  x, y = _combo_rect.x + 14, _combo_rect.y + 8
+  head = f"{'playing' if playing else 'tap'}  {index + 1}/{len(CRZ_CTRL_COMBOS)}   CRZ_CTRL"
+  rl.draw_text_ex(regular, head, rl.Vector2(x, y), 20, 0, dim)
+  rl.draw_text_ex(bold, combo.name, rl.Vector2(x, y + 24), 26, 0, white)
+  left = f"{_combo_playing[1] - now:.1f} s left" if playing else f"{_combo_bits(combo)}  {combo.seconds:g} s" if allowed \
+    else "not allowed now"
+  rl.draw_text_ex(regular, left, rl.Vector2(x, y + 56), 20, 0, dim)
+  tc = AEB_ABLATION_SUITE[_read_aeb_idx()]
+  rl.draw_text_ex(regular, f"CANCEL: {tc.test_id}", rl.Vector2(x, y + 84), 20, 0, dim)
 
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
+  if combo_button_tapped(pos):
+    return True
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):
     mode = ui_state.sm["longitudinalSource"].planBrakeMode

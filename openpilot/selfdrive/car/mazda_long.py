@@ -275,7 +275,7 @@ class MazdaRadarProbe:
 
 
 def parse_combo_request(value) -> tuple[int, int] | None:
-  """MazdaCrzCtrlReplay's "sequence index", None when absent or malformed"""
+  """MazdaCrzCtrlCombo's "sequence index", None when absent or malformed"""
   if isinstance(value, bytes):
     value = value.decode(errors="replace")
   try:
@@ -307,14 +307,14 @@ class MazdaAebReplay:
     return self._on
 
   def combo_request(self) -> tuple[int, int] | None:
-    """The UI's latest CRZ_CTRL combination request (sequence, index), MazdaCrzCtrlReplay "sequence index", read at
+    """The UI's latest CRZ_CTRL combination request (sequence, index), MazdaCrzCtrlCombo "sequence index", read at
     10 Hz. None off the Mazda, with the switch off, or before any"""
     if not self.on():
       return None
     t = time.monotonic()
     if t - self._request_t > 0.1:
       self._request_t = t
-      self._request = parse_combo_request(self._params.get("MazdaCrzCtrlReplay"))
+      self._request = parse_combo_request(self._params.get("MazdaCrzCtrlCombo"))
     return self._request
 
   def set_index(self, index: int) -> None:
