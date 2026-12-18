@@ -65,16 +65,25 @@ _combo_rect: rl.Rectangle | None = None
 _combo_index = 0
 _combo_seq = int(time.monotonic() * 1000) % 1_000_000_000  # a fresh start, never a request left from before
 _combo_playing: tuple[int, float] | None = None  # (index, monotonic end) of the one last asked for
-_combo_switch = (False, float('-inf'))  # MazdaAebReplay, read once a second
+_combo_switch = (False, False, float('-inf'))  # MazdaAebReplay, MazdaCancelMoving, read once a second
 _aeb_idx = (0, float('-inf'))  # (test_idx, monotonic read time)
 
 
-def _combo_switch_on() -> bool:
+def _read_combo_switches() -> None:
   global _combo_switch
   t = time.monotonic()
-  if t - _combo_switch[1] > 1.:
-    _combo_switch = (ui_state.params.get_bool("MazdaAebReplay"), t)
+  if t - _combo_switch[2] > 1.:
+    _combo_switch = (ui_state.params.get_bool("MazdaAebReplay"), ui_state.params.get_bool("MazdaCancelMoving"), t)
+
+
+def _combo_switch_on() -> bool:
+  _read_combo_switches()
   return _combo_switch[0]
+
+
+def _cancel_moving_on() -> bool:
+  _read_combo_switches()
+  return _combo_switch[1]
 
 
 def _combo_allowed() -> bool:
@@ -151,8 +160,9 @@ def draw_combo_button(rect: rl.Rectangle) -> None:
   left = f"{_combo_playing[1] - now:.1f} s left" if playing else f"{_combo_bits(combo)}  {combo.seconds:g} s" if allowed \
     else "not allowed now"
   rl.draw_text_ex(regular, left, rl.Vector2(x, y + 56), 20, 0, dim)
-  tc = AEB_ABLATION_SUITE[_read_aeb_idx()]
-  rl.draw_text_ex(regular, f"CANCEL: {tc.test_id}", rl.Vector2(x, y + 84), 20, 0, dim)
+  # CANCEL plays the lane departure combinations instead while moving, never the AEB pulse then
+  cancel = "LDW combos (moving)" if _cancel_moving_on() else AEB_ABLATION_SUITE[_read_aeb_idx()].test_id
+  rl.draw_text_ex(regular, f"CANCEL: {cancel}", rl.Vector2(x, y + 84), 20, 0, dim)
 
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
