@@ -4,6 +4,7 @@ import numpy as np
 import raylib_nb as rl
 from opendbc.car.mazda.aeb_replay import CRZ_CTRL_COMBOS, REPLAY_MAX_SPEED, AEB_ABLATION_SUITE
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.car.mazda_long import STOP_INTERLEAVE_NAMES
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -163,6 +164,27 @@ def draw_combo_button(rect: rl.Rectangle) -> None:
   # CANCEL plays the moving CAM_LANEINFO combinations instead, never the AEB pulse then
   cancel = "0x440 combos (moving)" if _cancel_moving_on() else AEB_ABLATION_SUITE[_read_aeb_idx()].test_id
   rl.draw_text_ex(regular, f"CANCEL: {cancel}", rl.Vector2(x, y + 84), 20, 0, dim)
+
+_stop_test = (0, float('-inf'))  # MazdaStopInterleaveTest, read once a second
+
+
+def draw_stop_test_label(rect: rl.Rectangle) -> None:
+  """Developer only: while MazdaStopInterleaveTest is set, which variant runs at openpilot's next stop (radar silenced)"""
+  global _stop_test
+  t = time.monotonic()
+  if t - _stop_test[1] > 1.:
+    v = ui_state.params.get("MazdaStopInterleaveTest")
+    _stop_test = (v if v in STOP_INTERLEAVE_NAMES else 0, t)
+  if not (ui_state.started and _stop_test[0]):
+    return
+  text = f"STOP TEST: {STOP_INTERLEAVE_NAMES[_stop_test[0]]}"
+  font = gui_app.font(FontWeight.SEMI_BOLD)
+  size = measure_text_cached(font, text, 24)
+  box = rl.Rectangle(rect.x + rect.width - size.x - 2 * COMBO_BUTTON_MARGIN - 16, rect.y + COMBO_BUTTON_MARGIN,
+                     size.x + 16, size.y + 10)
+  rl.draw_rectangle_rounded(box, 0.3, 8, rl.Color(150, 60, 40, 220))
+  rl.draw_text_ex(font, text, rl.Vector2(box.x + 8, box.y + 5), 24, 0, rl.WHITE)
+
 
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
