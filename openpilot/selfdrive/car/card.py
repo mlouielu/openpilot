@@ -25,7 +25,7 @@ from openpilot.selfdrive.car.can_align import can_align_frame
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
 from openpilot.selfdrive.car.mazda_long import (MOVING_TAKEOVER_MAX_KPH, MazdaAebReplay, MazdaLong, MazdaRadarProbe,
-                                                MazdaStockAccMode)
+                                                MazdaStockAccMode, MazdaStopInterleave)
 
 REPLAY = "REPLAY" in os.environ
 
@@ -164,6 +164,7 @@ class Car:
     self.mazda_long = MazdaLong(self.CP, self.params.get("MazdaFollowBars", return_default=True))
     self.mazda_probe = MazdaRadarProbe(self.CP, self.params)
     self.mazda_aeb_replay = MazdaAebReplay(self.CP, self.params)
+    self.mazda_stop_interleave = MazdaStopInterleave(self.CP, self.params)
     self.mazda_stock_acc = MazdaStockAccMode(self.CP, self.params)
     self.radar_owned = False
     self.mazda_long_apply(self.CS_prev)
@@ -234,6 +235,8 @@ class Car:
       self.CI.CC.crz_ctrl_replay_request = self.mazda_aeb_replay.combo_request()
       # and while moving, CANCEL plays the lane departure combinations instead of the AEB pulse
       self.CI.CC.cancel_moving_enabled = self.mazda_aeb_replay.cancel_moving()
+      # developer only: with the radar silenced, stock+OP's radar frames put back between openpilot's own at its stops
+      self.CI.CC.stop_interleave_variant = self.mazda_stop_interleave.variant()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster

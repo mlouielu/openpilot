@@ -333,6 +333,30 @@ class MazdaAebReplay:
     self._params.put("MazdaCrzCtrlReplay", str(index), block=False)
 
 
+STOP_INTERLEAVE_NAMES = {1: "STOPPING 0", 2: "duplicate"}
+
+
+class MazdaStopInterleave:
+  """MazdaStopInterleaveTest, developer only, cleared at every start: with the radar silenced, a second CRZ_INFO between
+  openpilot's own while it holds a stop (opendbc stop_interleave.py). 1 its stop bits cleared, 2 an exact duplicate,
+  0 or anything else off. 0 off the Mazda"""
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._variant = 0
+    self._read_t = float('-inf')
+
+  def variant(self) -> int:
+    if not self.enabled:
+      return 0
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      v = self._params.get("MazdaStopInterleaveTest")
+      self._variant = v if v in STOP_INTERLEAVE_NAMES else 0
+    return self._variant
+
+
 class MazdaPlanBrake:
   """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, 3 early, 4 late (gentle's
   profiles), for the planner. 0 off the Mazda"""
