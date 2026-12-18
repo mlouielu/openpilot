@@ -2,7 +2,7 @@ import time
 
 import numpy as np
 import raylib_nb as rl
-from opendbc.car.mazda.aeb_replay import CRZ_CTRL_COMBOS, REPLAY_MAX_SPEED, AEB_ABLATION_SUITE
+from opendbc.car.mazda.aeb_replay import CRZ_CTRL_COMBOS, MOVING_COMBOS, REPLAY_MAX_SPEED, AEB_ABLATION_SUITE
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.car.mazda_long import STOP_INTERLEAVE_NAMES
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
@@ -198,6 +198,32 @@ def draw_stop_test_label(rect: rl.Rectangle) -> None:
   rl.draw_rectangle_rounded_lines_ex(_stop_rect, 0.3, 8, 2, rl.Color(255, 255, 255, 140))
   rl.draw_text_ex(font, text, rl.Vector2(_stop_rect.x + STOP_TEST_PAD, _stop_rect.y + STOP_TEST_PAD / 2),
                   STOP_TEST_FONT_SIZE, 0, rl.WHITE)
+
+
+_moving_index = (0, float('-inf'))  # (MazdaCancelMovingIndex, monotonic read time)
+
+
+def draw_cancel_moving_label(rect: rl.Rectangle) -> None:
+  """Developer only: while MazdaCancelMoving is on, the CAM_LANEINFO combination the next CANCEL press plays, in the
+  camera view's top right under the stop test label"""
+  global _moving_index
+  if not (ui_state.started and _cancel_moving_on()):
+    return
+  t = time.monotonic()
+  if t - _moving_index[1] > 0.2:
+    v = ui_state.params.get("MazdaCancelMovingIndex")
+    _moving_index = (v if isinstance(v, int) and 0 <= v < len(MOVING_COMBOS) else 0, t)
+  i = _moving_index[0]
+  text = f"CANCEL next {i + 1}/{len(MOVING_COMBOS)}: {MOVING_COMBOS[i].name}"
+  font = gui_app.font(FontWeight.SEMI_BOLD)
+  size = measure_text_cached(font, text, STOP_TEST_FONT_SIZE)
+  top = (_stop_rect.y + _stop_rect.height + COMBO_BUTTON_MARGIN / 2) if _stop_rect is not None else rect.y + COMBO_BUTTON_MARGIN
+  box = rl.Rectangle(rect.x + rect.width - size.x - 2 * STOP_TEST_PAD - COMBO_BUTTON_MARGIN, top,
+                     size.x + 2 * STOP_TEST_PAD, size.y + STOP_TEST_PAD)
+  rl.draw_rectangle_rounded(box, 0.3, 8, rl.Color(30, 40, 50, 220))
+  rl.draw_rectangle_rounded_lines_ex(box, 0.3, 8, 2, rl.Color(255, 255, 255, 140))
+  rl.draw_text_ex(font, text, rl.Vector2(box.x + STOP_TEST_PAD, box.y + STOP_TEST_PAD / 2), STOP_TEST_FONT_SIZE, 0,
+                  rl.WHITE)
 
 
 def stop_test_tapped(pos) -> bool:
