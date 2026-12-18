@@ -296,6 +296,7 @@ class MazdaAebReplay:
     self._request: tuple[int, int] | None = None
     self._request_t = float('-inf')
     self._last_index = -1
+    self._moving = False
 
   def on(self) -> bool:
     if not self.enabled:
@@ -304,7 +305,14 @@ class MazdaAebReplay:
     if t - self._read_t > 1.:
       self._read_t = t
       self._on = bool(self._params.get_bool("MazdaAebReplay"))
+      self._moving = bool(self._params.get_bool("MazdaCancelMoving"))
     return self._on
+
+  def cancel_moving(self) -> bool:
+    """MazdaCancelMoving, cleared at every start: CANCEL plays the lane departure combinations at any speed while
+    openpilot isn't engaged, never the AEB pulse. Read with on()"""
+    self.on()
+    return self.enabled and self._moving
 
   def combo_request(self) -> tuple[int, int] | None:
     """The UI's latest CRZ_CTRL combination request (sequence, index), MazdaCrzCtrlCombo "sequence index", read at

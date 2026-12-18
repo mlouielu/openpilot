@@ -232,6 +232,8 @@ class Car:
       # and shows the case CANCEL runs next; a tap on that onroad button plays the next CRZ_CTRL combination instead
       self.mazda_aeb_replay.set_index(self.CI.CC.aeb_replay_index)
       self.CI.CC.crz_ctrl_replay_request = self.mazda_aeb_replay.combo_request()
+      # and while moving, CANCEL plays the lane departure combinations instead of the AEB pulse
+      self.CI.CC.cancel_moving_enabled = self.mazda_aeb_replay.cancel_moving()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
       self.CI.CC.moving_takeover_max_kph = MOVING_TAKEOVER_MAX_KPH
       # how far the lead is, for the cluster
