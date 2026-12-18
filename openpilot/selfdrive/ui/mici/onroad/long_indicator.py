@@ -117,6 +117,8 @@ def _combo_bits(c) -> str:
     parts.append(f"hands {c.hands}")
   if c.flags:
     parts.append(" ".join(f"b{n}" for n in range(64) if c.flags >> n & 1))
+  if c.cam_flags:
+    parts.append("0x440 " + " ".join(f"b{n}" for n in range(64) if c.cam_flags >> n & 1))
   return "  ".join(parts)
 
 
