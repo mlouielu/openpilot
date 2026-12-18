@@ -160,8 +160,8 @@ def draw_combo_button(rect: rl.Rectangle) -> None:
   left = f"{_combo_playing[1] - now:.1f} s left" if playing else f"{_combo_bits(combo)}  {combo.seconds:g} s" if allowed \
     else "not allowed now"
   rl.draw_text_ex(regular, left, rl.Vector2(x, y + 56), 20, 0, dim)
-  # CANCEL plays the lane departure combinations instead while moving, never the AEB pulse then
-  cancel = "LDW combos (moving)" if _cancel_moving_on() else AEB_ABLATION_SUITE[_read_aeb_idx()].test_id
+  # CANCEL plays the moving CAM_LANEINFO combinations instead, never the AEB pulse then
+  cancel = "0x440 combos (moving)" if _cancel_moving_on() else AEB_ABLATION_SUITE[_read_aeb_idx()].test_id
   rl.draw_text_ex(regular, f"CANCEL: {cancel}", rl.Vector2(x, y + 84), 20, 0, dim)
 
 def long_source_tapped(pos) -> bool:
