@@ -296,6 +296,7 @@ class MazdaAebReplay:
     self._request: tuple[int, int] | None = None
     self._request_t = float('-inf')
     self._last_index = -1
+    self._last_moving_index = -1
     self._moving = False
 
   def on(self) -> bool:
@@ -331,6 +332,14 @@ class MazdaAebReplay:
       return
     self._last_index = index
     self._params.put("MazdaCrzCtrlReplay", str(index), block=False)
+
+  def set_moving_index(self, index: int) -> None:
+    """Publish the next of CANCEL's moving cycle (opendbc aeb_replay.MOVING_COMBOS) to MazdaCancelMovingIndex for the UI,
+    while MazdaCancelMoving is on"""
+    if not self.cancel_moving() or index == self._last_moving_index:
+      return
+    self._last_moving_index = index
+    self._params.put("MazdaCancelMovingIndex", index, block=False)
 
 
 STOP_INTERLEAVE_NAMES = {1: "STOPPING 0", 2: "duplicate"}

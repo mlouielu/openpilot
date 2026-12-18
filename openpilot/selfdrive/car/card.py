@@ -235,6 +235,8 @@ class Car:
       self.CI.CC.crz_ctrl_replay_request = self.mazda_aeb_replay.combo_request()
       # and while moving, CANCEL plays the lane departure combinations instead of the AEB pulse
       self.CI.CC.cancel_moving_enabled = self.mazda_aeb_replay.cancel_moving()
+      # and shows which of them the next press plays
+      self.mazda_aeb_replay.set_moving_index(self.CI.CC.moving_index)
       # developer only: with the radar silenced, stock+OP's radar frames put back between openpilot's own at its stops
       self.CI.CC.stop_interleave_variant = self.mazda_stop_interleave.variant()
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot
