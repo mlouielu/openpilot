@@ -131,6 +131,8 @@ def _combo_bits(c) -> str:
     bits = " ".join(f"b{n}={c.cam_flags >> n & 1}" if c.cam_clear >> n & 1 else f"b{n}"
                     for n in range(64) if (c.cam_flags | c.cam_clear) >> n & 1)
     parts.append("0x440 " + bits)
+  if c.lkas_ldw:
+    parts.append("0x243 LDW")
   return "  ".join(parts)
 
 
