@@ -8,7 +8,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_PROFILE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, \
   PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, \
   PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, SLOW_HINT_PULL_HOLDOFF, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, \
-  FINAL_STOP_FIRMEST, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
+  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, TEST_STOP_HOLD_ACCEL, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -207,6 +207,25 @@ class TestPlanBrake:
     assert cap is not None and cap > PLAN_BRAKE_FLOOR  # called off: let go gently
     for _ in range(round(5. / DT_MDL)):
       cap = sh.update("none", 0.)
+    assert cap is None
+
+  def test_a_test_stop_brakes_as_the_stop_holds_and_is_gone_at_once(self):
+    sh, stop = SlowHint(), SlowHint()
+    moving = [sh.update("testStop", 0., 10.) for _ in range(round(10. / DT_MDL))]
+    assert moving == [stop.update("stop", 0.) for _ in range(round(10. / DT_MDL))]
+    standing = [sh.update("testStop", 0., 0.2) for _ in range(round(4. / DT_MDL))]
+    assert max(np.diff([moving[-1], *standing])) <= PLAN_BRAKE_RATE_UP * DT_MDL + 1e-9  # the braking eased off ...
+    assert standing[-1] == TEST_STOP_HOLD_ACCEL  # ... to the request of a stop of the model's
+    assert sh.update("none", TEST_STOP_HOLD_ACCEL, 0.2) is None  # the hold over: the model's from the first frame
+
+  def test_a_test_stop_called_off_moving_is_let_go_gently(self):
+    sh = SlowHint()
+    for _ in range(round(3. / DT_MDL)):
+      sh.update("testStop", 0., 10.)
+    cap = sh.update("none", 0., 9.)
+    assert cap is not None and cap < -SLOW_HINT_STOP_START
+    for _ in range(round(5. / DT_MDL)):
+      cap = sh.update("none", 0., 9.)
     assert cap is None
 
   def test_not_at_a_crawl(self):

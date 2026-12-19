@@ -361,7 +361,7 @@ def draw_long_source(rect: rl.Rectangle) -> None:
 
   # under them, one small line each: stock+OP's PCM status (two) while its copies go out, a warning while the radar has the
   # bus with its collision braking (SBS) switched off, the reason to keep it alive, and the hint's state while one is
-  # armed, whichever source is binding: the glide's seconds left, or the stop
+  # armed, whichever source is binding: the glide's seconds left, the stop, or the test stop and what is left of its hold
   lines = []
   panda_states = ui_state.sm['pandaStates']
   lines.extend(stock_op_status(stock_acc, str(panda_states[0].canAlign) if len(panda_states) > 0 else 'off'))
@@ -369,7 +369,8 @@ def draw_long_source(rect: rl.Rectangle) -> None:
     lines.append(("no SBS", 'no_sbs'))
   hint = str(stock_acc.slowHint)
   if hint != 'none':
-    lines.append((f"glide {stock_acc.slowHintLeft:.0f} s" if hint == 'glide' else 'stop', 'hint'))
+    left = f"{stock_acc.slowHintLeft:.0f} s"
+    lines.append(({'glide': f"glide {left}", 'testStop': f"test stop {left}"}.get(hint, 'stop'), 'hint'))
   above = _plan_rect
   for text, color in lines:
     size = measure_text_cached(font, text, PLAN_FONT_SIZE)

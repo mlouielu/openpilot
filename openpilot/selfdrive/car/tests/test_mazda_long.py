@@ -1,8 +1,8 @@
 from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
-                                             SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
-                                             lead_distance_level, parse_combo_request
+                                             SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, \
+                                             follow_time, lead_distance_level, parse_combo_request
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
@@ -31,11 +31,12 @@ class Car:
     self.v = 0.
     self.gas = False
     self.stock_op = False
+    self.test_stop = False
 
   def step(self, *frames: CanData, seconds: float = 0.1) -> None:
     for _ in range(round(seconds * 1e9 / DT_NS)):
       self.t += DT_NS
-      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op)
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op, self.test_stop)
 
   def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
     self.step(btns(less, more), seconds=held_s)
@@ -155,6 +156,83 @@ class TestSlowHintStockOp:
     assert c.ml.bars == 4  # stock steps its own setting, read back from CRZ_CTRL
     c.step(crz_ctrl(3))
     assert c.ml.bars == 2
+
+
+class TestTestStop:
+  """A race test runs: a short press of distance+ is a test stop"""
+  def racing(self) -> Car:
+    c = Car()
+    c.enabled = c.stock_op = c.test_stop = True
+    c.v = 12.
+    c.step()
+    return c
+
+  def test_distance_more_stops_holds_and_lets_go(self):
+    c = self.racing()
+    c.press(more=True)
+    assert c.ml.slow_hint == "testStop" and c.ml.hint_left == TEST_STOP_HOLD_S
+    c.step(seconds=20.)
+    assert c.ml.slow_hint == "testStop" and c.ml.hint_left == TEST_STOP_HOLD_S  # as long as the braking takes
+    c.v = 0.2
+    c.step(seconds=TEST_STOP_HOLD_S - 0.5)
+    assert c.ml.slow_hint == "testStop" and 0. < c.ml.hint_left < 1.
+    c.step(seconds=1.)
+    assert c.ml.slow_hint == "none" and c.ml.hint_left == 0.  # the launch is the model's
+
+  def test_from_a_standstill(self):
+    c = self.racing()
+    c.v = 0.
+    c.press(more=True)
+    assert c.ml.slow_hint == "testStop"
+    c.step(seconds=TEST_STOP_HOLD_S + 0.5)
+    assert c.ml.slow_hint == "none"
+
+  def test_the_hold_starts_over_when_the_car_rolls(self):
+    c = self.racing()
+    c.press(more=True)
+    for _ in range(2):
+      c.v = 0.2
+      c.step(seconds=TEST_STOP_HOLD_S - 1.)
+      c.v = 0.5
+      c.step()
+    assert c.ml.slow_hint == "testStop" and c.ml.hint_left == TEST_STOP_HOLD_S
+
+  def test_called_off(self):
+    for what in ("more", "res", "gas", "disengaged", "race test off"):
+      c = self.racing()
+      c.press(more=True)
+      c.v = 0.2
+      c.step(seconds=1.)
+      if what == "more":
+        c.press(more=True)
+      elif what == "res":
+        res(c)
+      elif what == "gas":
+        c.gas = True
+      elif what == "disengaged":
+        c.enabled = False
+      else:
+        c.test_stop = False
+      c.step()
+      assert c.ml.slow_hint == "none", what
+
+  def test_it_takes_no_bar_and_the_takeover_hold_is_no_press(self):
+    c = self.racing()
+    c.owned, c.ml.bars = True, 2
+    c.press(more=True)
+    assert c.ml.slow_hint == "testStop" and c.ml.bars == 2
+    c.press(more=True, held_s=TAKEOVER_HOLD_S + 0.5)
+    assert c.ml.slow_hint == "testStop" and c.ml.want_openpilot  # the hold is the takeover's, the test stop stands
+
+  def test_not_without_a_race_test_or_disengaged(self):
+    c = self.racing()
+    c.test_stop = False
+    c.press(more=True)
+    assert c.ml.slow_hint == "none"
+    c = self.racing()
+    c.enabled = False
+    c.press(more=True)
+    assert c.ml.slow_hint == "none"
 
 
 class TestMazdaLong:

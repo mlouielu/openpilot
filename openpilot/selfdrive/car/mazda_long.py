@@ -21,6 +21,12 @@ SLOW_HINT_DOUBLE_S = 1.0
 SLOW_HINT_GLIDE_S = 10.
 SLOW_HINT_MIN_SPEED = 1.  # m/s
 SLOW_HINT_STOPPED = 0.3  # m/s, the hold has it
+# Developer only, while a race test (MazdaRaceTest) runs: a short press of distance+ is a test stop, the stop of a stop
+# sign without one. The stop hint's braking to a standstill, the stop held there for TEST_STOP_HOLD_S, and then the
+# hint is gone and the launch is the model's own. Pressed again, RES, the gas and disengaging call it off.
+# HEURISTIC: TEST_STOP_HOLD_S is a test's choice, long enough for what the test is of: the body latched its hold 3.9 to
+# 5.2 s after the standstill at the silenced stops of routes 98 to 9b, and the launch should come some seconds after
+TEST_STOP_HOLD_S = 8.
 # a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
 MOVING_TAKEOVER_MAX_KPH = 130.
 # handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
@@ -58,7 +64,8 @@ def lead_distance_level(level: int, gap_s: float) -> int:
 class MazdaLong:
   """openpilot longitudinal on the Mazda. Holding distance+ switches between the stock radar and openpilot, ending
   whichever cruise is engaged; disengaging only disengages. The distance buttons step the stock 4 bars of following time,
-  and RES while openpilot drives hints at a glide or a stop"""
+  and RES while openpilot drives hints at a glide or a stop. While a race test runs a short press of distance+ is a
+  test stop instead"""
   def __init__(self, CP: car.CarParams, bars: int = DEFAULT_BARS):
     self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
     self.bars = bars if bars in FOLLOW_TIMES_S else DEFAULT_BARS
@@ -71,8 +78,9 @@ class MazdaLong:
     self._boot_ns = 0
     self._radar_owned_prev = False
     self.slow_hint = "none"  # as custom.StockAcc.SlowHint
-    self.hint_left = 0.  # s of the glide left, for the screen
+    self.hint_left = 0.  # s of the glide left, or of the test stop's hold, for the screen
     self._hint_ns = 0
+    self._stopped_ns: int | None = None  # since when a test stop has stood
     self._res_down = False
 
   def lead_level(self, gap_s: float | None) -> int | None:
@@ -81,8 +89,9 @@ class MazdaLong:
     return self._lead_level or None
 
   def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool, v_ego: float = 0.,
-             gas: bool = False, stock_op: bool = False) -> None:
-    """stock_op: stock+OP is switched on, so openpilot also sets the acceleration while the radar has the bus"""
+             gas: bool = False, stock_op: bool = False, test_stop: bool = False) -> None:
+    """stock_op: stock+OP is switched on, so openpilot also sets the acceleration while the radar has the bus.
+    test_stop: a race test runs, so a short press of distance+ is a test stop"""
     if not self.enabled or not can_list:
       return
     # openpilot drives: it owns the radar, or its acceleration goes out behind the live radar's frames. A RES press
@@ -96,8 +105,8 @@ class MazdaLong:
           continue
         if address == MAZDA_CRZ_BTNS:
           # each button with its inverted copy
-          self._button("less", bool(dat[0] & 0x80) and not dat[1] & 0x01, nanos, cc_enabled, radar_owned)
-          self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, cc_enabled, radar_owned)
+          self._button("less", bool(dat[0] & 0x80) and not dat[1] & 0x01, nanos, radar_owned)
+          self._button("more", bool(dat[0] & 0x40) and not dat[2] & 0x80, nanos, radar_owned, test_stop and driving)
           res = bool(dat[0] & 0x04) and not dat[2] & 0x08
           if res and not self._res_down:
             self._hint_pressed(nanos, driving, v_ego)
@@ -123,7 +132,23 @@ class MazdaLong:
        (self.slow_hint == "glide" and can_list[-1][0] - self._hint_ns > SLOW_HINT_GLIDE_S * 1e9):
       self.slow_hint = "none"
 
-    self.hint_left = max(SLOW_HINT_GLIDE_S - (can_list[-1][0] - self._hint_ns) / 1e9, 0.) if self.slow_hint == "glide" else 0.
+    # a test stop stands for TEST_STOP_HOLD_S, then the launch is the model's
+    now = can_list[-1][0]
+    if self.slow_hint == "testStop" and not test_stop:
+      self.slow_hint = "none"  # the race test switched off
+    if self.slow_hint != "testStop" or v_ego >= SLOW_HINT_STOPPED:
+      self._stopped_ns = None
+    elif self._stopped_ns is None:
+      self._stopped_ns = now
+    elif now - self._stopped_ns >= TEST_STOP_HOLD_S * 1e9:
+      self.slow_hint, self._stopped_ns = "none", None
+
+    if self.slow_hint == "glide":
+      self.hint_left = max(SLOW_HINT_GLIDE_S - (now - self._hint_ns) / 1e9, 0.)
+    elif self.slow_hint == "testStop":
+      self.hint_left = TEST_STOP_HOLD_S - (now - self._stopped_ns) / 1e9 if self._stopped_ns is not None else TEST_STOP_HOLD_S
+    else:
+      self.hint_left = 0.
 
   def _hint_pressed(self, nanos: int, driving: bool, v_ego: float) -> None:
     if self.slow_hint == "glide" and nanos - self._hint_ns < SLOW_HINT_DOUBLE_S * 1e9:
@@ -133,7 +158,7 @@ class MazdaLong:
     elif driving and v_ego > SLOW_HINT_MIN_SPEED:
       self.slow_hint, self._hint_ns = "glide", nanos
 
-  def _button(self, name: str, pressed: bool, nanos: int, cc_enabled: bool, radar_owned: bool) -> None:
+  def _button(self, name: str, pressed: bool, nanos: int, radar_owned: bool, test_stop: bool = False) -> None:
     since = self._pressed[name]
     if pressed and since is None:
       self._pressed[name] = nanos
@@ -147,8 +172,11 @@ class MazdaLong:
     elif not pressed and since is not None:
       self._pressed[name] = None
       held_s = (nanos - since) / 1e9
-      # short presses step the bars while openpilot has the bus; the stock radar handles them otherwise
-      if radar_owned and name == "more" and held_s < TAKEOVER_HOLD_S:
+      # short presses step the bars while openpilot has the bus; the stock radar handles them otherwise. In a race
+      # test distance+ starts a test stop, or calls one off
+      if test_stop and name == "more" and held_s < TAKEOVER_HOLD_S:
+        self.slow_hint = "none" if self.slow_hint == "testStop" else "testStop"
+      elif radar_owned and name == "more" and held_s < TAKEOVER_HOLD_S:
         self.bars = min(self.bars + 1, 4)
       elif radar_owned and name == "less" and held_s < POLICE_HOLD_S:
         self.bars = max(self.bars - 1, 1)

@@ -24,7 +24,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
   owner @5 :Owner;  # who controls speed on a car that switches between stock ACC and openpilot longitudinal
   followBars @6 :UInt8;  # openpilot longitudinal's distance bars there, 1 to 4
   slowHint @7 :SlowHint;  # the driver's hint to slow down, RES while openpilot drives
-  slowHintLeft @8 :Float32;  # s of the glide left, 0 otherwise
+  slowHintLeft @8 :Float32;  # s of the glide left, or of the test stop's hold, 0 otherwise
   radarShadowArmed @9 :Bool;  # stock+OP is switched on: openpilot's acceleration may go out behind the live radar's frames
   radarShadow @10 :Bool;  # it does now: the stock radar is alive, its MRCC engaged, and openpilot sets the acceleration
   radarShadowPriority @11 :Bool;  # the radar is braking hard: its command goes out unless openpilot's brakes more
@@ -35,6 +35,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
     none @0;
     glide @1;  # RES: glide, no gas, for a stop the model can't see yet
     stop @2;  # RES twice quickly: brake to a stop, e.g. at a yellow light the model would drive through
+    testStop @3;  # developer only, distance+ in a race test: brake to a stop, hold it, then launch as the model asks
   }
 
   enum Owner {

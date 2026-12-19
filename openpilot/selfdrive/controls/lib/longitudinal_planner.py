@@ -283,7 +283,7 @@ class LongitudinalPlanner:
       self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
                              path_lat_accel(sm['modelV2']))
     if self.slow_hint is not None:
-      cap = self.slow_hint.update(str(sm['stockAcc'].slowHint), a_prev)
+      cap = self.slow_hint.update(str(sm['stockAcc'].slowHint), a_prev, v_ego)
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, should_stop(v_ego, cap)))
         caps.append("hint")

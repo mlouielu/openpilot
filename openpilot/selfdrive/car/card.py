@@ -194,8 +194,10 @@ class Car:
     radar = getattr(self.CI.CS, "radar", None)
     bars = self.mazda_long.bars
     self.radar_owned = bool(radar is not None and radar.owned)
+    stock_op = self.mazda_stock_acc.stock_op()
+    # developer only: while a race test runs, a short press of distance+ is a test stop
     self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed,
-                           self.mazda_stock_acc.stock_op())
+                           stock_op, test_stop=stock_op and self.mazda_race_test.mode() != 0)
     if self.mazda_long.bars != bars:
       self.params.put("MazdaFollowBars", self.mazda_long.bars)
 

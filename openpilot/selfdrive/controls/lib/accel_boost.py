@@ -1298,10 +1298,17 @@ class LeadApproach:
 # build (0.6, 1.1, 1.3 over their thirds, drives 2-12); eased in and out like the plan brake. For SLOW_HINT_PULL_HOLDOFF
 # after a glide there's no set-speed pull: the hint said slower than the model, the pull says faster (drive 30, a jam
 # resuming from a light: the model asked +0.2, the pull made it +0.6 for 8 s the moment the glide ended). The hold-off's
-# length, the glide's own, is a heuristic
+# length, the glide's own, is a heuristic.
+# A test stop (developer only, distance+ in a race test) is the stop's braking down to TEST_STOP_STANDING, should_stop's
+# own speed, and standing a request of TEST_STOP_HOLD_ACCEL with the stop flag, until MazdaLong ends it. Ended standing,
+# the cap is gone at once and not eased out: the first frame after it is the model's own, flag and request, as after a
+# stop the model made itself. HEURISTIC: TEST_STOP_HOLD_ACCEL is what the plan asked for standing at the held stops of
+# routes 98 to 9b (medians -0.10, -0.08, -0.08), so the launch's request starts from where a stop of the model's does
 SLOW_HINT_STOP_START = 0.8  # m/s^2
 SLOW_HINT_STOP_RAMP = 0.2  # m/s^3
 SLOW_HINT_PULL_HOLDOFF = 10.  # s
+TEST_STOP_STANDING = 0.3  # m/s
+TEST_STOP_HOLD_ACCEL = -0.1  # m/s^2
 
 
 class SlowHint:
@@ -1320,14 +1327,18 @@ class SlowHint:
       self.since_glide += self.dt
     return self.since_glide < SLOW_HINT_PULL_HOLDOFF
 
-  def update(self, hint: str, a_now: float) -> float | None:
+  def update(self, hint: str, a_now: float, v_ego: float = 0.) -> float | None:
     """The cap on the request for the hint, as custom.StockAcc.SlowHint, None for none. a_now: the request it starts from"""
     if hint != self.hint:
+      if self.hint == "testStop" and hint == "none" and v_ego < TEST_STOP_STANDING:
+        self.cap = None  # the test stop's hold is over: the launch is the model's own from this frame
       self.hint, self.t = hint, 0.
     target = None
     if hint == "glide":
       target = PLAN_BRAKE_GLIDE_ACCEL
-    elif hint == "stop":
+    elif hint == "testStop" and v_ego < TEST_STOP_STANDING:
+      target = TEST_STOP_HOLD_ACCEL
+    elif hint in ("stop", "testStop"):
       target = max(-(SLOW_HINT_STOP_START + SLOW_HINT_STOP_RAMP * self.t), PLAN_BRAKE_FLOOR)
       self.t += self.dt
     if target is not None:
