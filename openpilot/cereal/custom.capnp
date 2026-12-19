@@ -35,7 +35,8 @@ struct StockAcc @0xaedffd8f31e7b55d {
     none @0;
     glide @1;  # RES: glide, no gas, for a stop the model can't see yet
     stop @2;  # RES twice quickly: brake to a stop, e.g. at a yellow light the model would drive through
-    testStop @3;  # developer only, distance+ in a race test: brake to a stop, hold it, then launch as the model asks
+    testStop @3;  # developer only, distance+ in a race test: brake to a stop and hold it
+    testLaunch @4;  # then, the hold over: the planner replays a launch of the model's in place of the model's request
   }
 
   enum Owner {

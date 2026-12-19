@@ -370,7 +370,7 @@ def draw_long_source(rect: rl.Rectangle) -> None:
   hint = str(stock_acc.slowHint)
   if hint != 'none':
     left = f"{stock_acc.slowHintLeft:.0f} s"
-    lines.append(({'glide': f"glide {left}", 'testStop': f"test stop {left}"}.get(hint, 'stop'), 'hint'))
+    lines.append(({'glide': f"glide {left}", 'testStop': f"test stop {left}", 'testLaunch': "test launch"}.get(hint, 'stop'), 'hint'))
   above = _plan_rect
   for text, color in lines:
     size = measure_text_cached(font, text, PLAN_FONT_SIZE)

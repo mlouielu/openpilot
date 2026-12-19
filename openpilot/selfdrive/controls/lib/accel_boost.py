@@ -1301,14 +1301,28 @@ class LeadApproach:
 # length, the glide's own, is a heuristic.
 # A test stop (developer only, distance+ in a race test) is the stop's braking down to TEST_STOP_STANDING, should_stop's
 # own speed, and standing a request of TEST_STOP_HOLD_ACCEL with the stop flag, until MazdaLong ends it. Ended standing,
-# the cap is gone at once and not eased out: the first frame after it is the model's own, flag and request, as after a
+# the cap is gone at once and not eased out: the first frame after it is the launch's, flag and request, as after a
 # stop the model made itself. HEURISTIC: TEST_STOP_HOLD_ACCEL is what the plan asked for standing at the held stops of
-# routes 98 to 9b (medians -0.10, -0.08, -0.08), so the launch's request starts from where a stop of the model's does
+# routes 98 to 9b (medians -0.10, -0.08, -0.08), so the launch's request starts from where a stop of the model's does.
+# The test launch after it replays the model: standing on an open road the model itself never asks to go (route 9c,
+# mazda_long.py). In place of the model's action, its request and its stop flag, go those of the launches it made
+# itself: TEST_LAUNCH_ACCEL is the median of its request at eight of them, after standing 4 to 42 s with no gas
+# (routes 5f seg 8, 6e seg 9, 70 segs 3, 19, 23 and 24, 74 seg 7, 75 seg 8; at 1 s they span 0.25 to 0.58), from
+# 0.5 s before the frame its stop flag dropped for good, and the flag drops on that frame here too. Past the table its
+# last value stands. Only the model's action is replaced, before the boost and the pull: the MPC, cruise and the caps
+# bound the request as they bound the model's, so a car ahead still holds it. No control theory in this: it is a
+# test's stimulus, a recorded input played back open loop.
+# HEURISTIC: the request is capped at TEST_LAUNCH_MAX meanwhile, a gentle start for a launch nothing on the road asked
+# for; the model's own went on to 2 m/s^2 within 4 s. The car first rolled 0.9 to 2.1 s after the go at those
+# launches, the plan asking 0.16 to 0.93 by then, 0.66 the median
 SLOW_HINT_STOP_START = 0.8  # m/s^2
 SLOW_HINT_STOP_RAMP = 0.2  # m/s^3
 SLOW_HINT_PULL_HOLDOFF = 10.  # s
 TEST_STOP_STANDING = 0.3  # m/s
 TEST_STOP_HOLD_ACCEL = -0.1  # m/s^2
+TEST_LAUNCH_T = [-0.5, -0.25, 0., 0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.]  # s from the model's stop flag dropping
+TEST_LAUNCH_ACCEL = [-0.05, -0.01, 0.04, 0.11, 0.18, 0.26, 0.36, 0.46, 0.55, 0.70, 0.81]  # m/s^2
+TEST_LAUNCH_MAX = 0.5  # m/s^2
 
 
 class SlowHint:
@@ -1318,6 +1332,17 @@ class SlowHint:
     self.hint = "none"
     self.t = 0.
     self.since_glide = float('inf')
+    self.launch_frames = 0
+
+  def model_action(self, hint: str) -> tuple[float, bool] | None:
+    """Once a cycle, in place of the model's action: its request and stop flag as replayed while a test launch runs,
+    None otherwise"""
+    if hint != "testLaunch":
+      self.launch_frames = 0
+      return None
+    t = TEST_LAUNCH_T[0] + self.launch_frames * self.dt
+    self.launch_frames += 1
+    return float(np.interp(t, TEST_LAUNCH_T, TEST_LAUNCH_ACCEL)), t < -self.dt / 2
 
   def pull_held_off(self, hint: str) -> bool:
     """Once a cycle, before the pull: whether the set-speed pull is held off, during a glide and SLOW_HINT_PULL_HOLDOFF after"""
@@ -1330,9 +1355,12 @@ class SlowHint:
   def update(self, hint: str, a_now: float, v_ego: float = 0.) -> float | None:
     """The cap on the request for the hint, as custom.StockAcc.SlowHint, None for none. a_now: the request it starts from"""
     if hint != self.hint:
-      if self.hint == "testStop" and hint == "none" and v_ego < TEST_STOP_STANDING:
-        self.cap = None  # the test stop's hold is over: the launch is the model's own from this frame
+      if self.hint == "testStop" and hint in ("none", "testLaunch") and v_ego < TEST_STOP_STANDING:
+        self.cap = None  # the test stop's hold is over: the launch's from this frame
       self.hint, self.t = hint, 0.
+    if hint == "testLaunch":
+      self.cap = TEST_LAUNCH_MAX  # not eased in: the replay starts well under it
+      return self.cap
     target = None
     if hint == "glide":
       target = PLAN_BRAKE_GLIDE_ACCEL

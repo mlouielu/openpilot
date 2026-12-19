@@ -1,9 +1,12 @@
+import itertools
+
 from opendbc.car.can_definitions import CanData
 from opendbc.car.mazda import radar_race
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
                                              RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
-                                             TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, lead_distance_level, parse_combo_request
+                                             TEST_LAUNCH_END_SPEED, TEST_LAUNCH_S, TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
+                                             lead_distance_level, parse_combo_request
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
@@ -168,7 +171,7 @@ class TestTestStop:
     c.step()
     return c
 
-  def test_distance_more_stops_holds_and_lets_go(self):
+  def test_distance_more_stops_holds_and_launches(self):
     c = self.racing()
     c.press(more=True)
     assert c.ml.slow_hint == "testStop" and c.ml.hint_left == TEST_STOP_HOLD_S
@@ -178,7 +181,14 @@ class TestTestStop:
     c.step(seconds=TEST_STOP_HOLD_S - 0.5)
     assert c.ml.slow_hint == "testStop" and 0. < c.ml.hint_left < 1.
     c.step(seconds=1.)
-    assert c.ml.slow_hint == "none" and c.ml.hint_left == 0.  # the launch is the model's
+    assert c.ml.slow_hint == "testLaunch" and c.ml.hint_left == 0.  # the hold over: the launch replayed
+    c.step(seconds=3.)
+    c.v = TEST_LAUNCH_END_SPEED - 0.2
+    c.step(seconds=2.)
+    assert c.ml.slow_hint == "testLaunch"  # standing and rolling, until the car is under way
+    c.v = TEST_LAUNCH_END_SPEED
+    c.step()
+    assert c.ml.slow_hint == "none"  # the model's from here
 
   def test_from_a_standstill(self):
     c = self.racing()
@@ -186,7 +196,18 @@ class TestTestStop:
     c.press(more=True)
     assert c.ml.slow_hint == "testStop"
     c.step(seconds=TEST_STOP_HOLD_S + 0.5)
+    assert c.ml.slow_hint == "testLaunch"
+
+  def test_a_launch_that_never_rolls_runs_out(self):
+    c = self.racing()
+    c.v = 0.
+    c.press(more=True)
+    c.step(seconds=TEST_STOP_HOLD_S + TEST_LAUNCH_S - 0.5)
+    assert c.ml.slow_hint == "testLaunch"  # standing through it is no second hold
+    c.step(seconds=1.)
     assert c.ml.slow_hint == "none"
+    c.step(seconds=TEST_STOP_HOLD_S + 1.)
+    assert c.ml.slow_hint == "none"  # and no second launch
 
   def test_the_hold_starts_over_when_the_car_rolls(self):
     c = self.racing()
@@ -199,11 +220,12 @@ class TestTestStop:
     assert c.ml.slow_hint == "testStop" and c.ml.hint_left == TEST_STOP_HOLD_S
 
   def test_called_off(self):
-    for what in ("more", "res", "gas", "disengaged", "race test off"):
+    for what, launching in itertools.product(("more", "res", "gas", "disengaged", "race test off"), (False, True)):
       c = self.racing()
       c.press(more=True)
       c.v = 0.2
-      c.step(seconds=1.)
+      c.step(seconds=TEST_STOP_HOLD_S + 1. if launching else 1.)
+      assert c.ml.slow_hint == ("testLaunch" if launching else "testStop")
       if what == "more":
         c.press(more=True)
       elif what == "res":
@@ -215,7 +237,7 @@ class TestTestStop:
       else:
         c.test_stop = False
       c.step()
-      assert c.ml.slow_hint == "none", what
+      assert c.ml.slow_hint == "none", (what, launching)
 
   def test_it_takes_no_bar_and_the_takeover_hold_is_no_press(self):
     c = self.racing()

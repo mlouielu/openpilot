@@ -195,6 +195,9 @@ class LongitudinalPlanner:
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    replay = self.slow_hint.model_action(str(sm['stockAcc'].slowHint)) if self.slow_hint is not None else None
+    if replay is not None:  # a test launch: the request and stop flag of a launch the model made, in place of its own
+      output_a_target_e2e, output_should_stop_e2e = replay[0] + curve_offset, replay[1]
     curve_cap = self.curve_limit.update(v_ego, sm['modelV2'], a_prev, self.mazda_plan_brake.mode()) if self.curve_limit is not None else None
     entry = None  # model-led, the curve cap as a floor into a bend
 

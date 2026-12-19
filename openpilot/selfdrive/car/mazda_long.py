@@ -22,11 +22,23 @@ SLOW_HINT_GLIDE_S = 10.
 SLOW_HINT_MIN_SPEED = 1.  # m/s
 SLOW_HINT_STOPPED = 0.3  # m/s, the hold has it
 # Developer only, while a race test (MazdaRaceTest) runs: a short press of distance+ is a test stop, the stop of a stop
-# sign without one. The stop hint's braking to a standstill, the stop held there for TEST_STOP_HOLD_S, and then the
-# hint is gone and the launch is the model's own. Pressed again, RES, the gas and disengaging call it off.
+# sign without one. The stop hint's braking to a standstill, the stop held there for TEST_STOP_HOLD_S, and then a test
+# launch: the planner replays a launch the model made in place of the model's request (accel_boost.py SlowHint). The
+# model's own never came: standing on an open road it has nothing to go for (route 9c, five holds run out: its stop
+# flag stayed and it asked -0.09 to -0.13 until the driver's gas 0.9 to 16 s later; rolling from that at 0.2 to 0.4 m/s
+# it dropped the flag, and at 0.4 to 1.8 m/s, the gas let go, it asked -0.14 to +0.31). The test launch is over, and
+# the model has the car back, at TEST_LAUNCH_END_SPEED or after TEST_LAUNCH_S. Pressed again, RES, the gas and
+# disengaging call the stop or the launch off.
 # HEURISTIC: TEST_STOP_HOLD_S is a test's choice, long enough for what the test is of: the body latched its hold 3.9 to
-# 5.2 s after the standstill at the silenced stops of routes 98 to 9b, and the launch should come some seconds after
+# 5.2 s after the standstill at the silenced stops of routes 98 to 9b, and the launch should come some seconds after.
+# HEURISTICS: TEST_LAUNCH_END_SPEED is twice the speed the final stop works under (accel_boost.py FINAL_STOP_SPEED),
+# where a model still asking to slow would have the car braked to a stop again, as it asked on route 9c up to
+# 1.8 m/s. TEST_LAUNCH_S is for a launch that doesn't get there: the replay's 0.5 s before the go, the
+# 2.1 s the car took at most to roll after it at the launches replayed, the 4 s to the speed at the replay's cap, and
+# half as much again
 TEST_STOP_HOLD_S = 8.
+TEST_LAUNCH_END_SPEED = 2.  # m/s
+TEST_LAUNCH_S = 10.
 # a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
 MOVING_TAKEOVER_MAX_KPH = 130.
 # handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
@@ -81,6 +93,7 @@ class MazdaLong:
     self.hint_left = 0.  # s of the glide left, or of the test stop's hold, for the screen
     self._hint_ns = 0
     self._stopped_ns: int | None = None  # since when a test stop has stood
+    self._launch_ns = 0  # when its test launch began
     self._res_down = False
 
   def lead_level(self, gap_s: float | None) -> int | None:
@@ -132,16 +145,18 @@ class MazdaLong:
        (self.slow_hint == "glide" and can_list[-1][0] - self._hint_ns > SLOW_HINT_GLIDE_S * 1e9):
       self.slow_hint = "none"
 
-    # a test stop stands for TEST_STOP_HOLD_S, then the launch is the model's
+    # a test stop stands for TEST_STOP_HOLD_S, then its test launch runs until the car is under way
     now = can_list[-1][0]
-    if self.slow_hint == "testStop" and not test_stop:
+    if self.slow_hint in ("testStop", "testLaunch") and not test_stop:
       self.slow_hint = "none"  # the race test switched off
     if self.slow_hint != "testStop" or v_ego >= SLOW_HINT_STOPPED:
       self._stopped_ns = None
     elif self._stopped_ns is None:
       self._stopped_ns = now
     elif now - self._stopped_ns >= TEST_STOP_HOLD_S * 1e9:
-      self.slow_hint, self._stopped_ns = "none", None
+      self.slow_hint, self._stopped_ns, self._launch_ns = "testLaunch", None, now
+    if self.slow_hint == "testLaunch" and (v_ego >= TEST_LAUNCH_END_SPEED or now - self._launch_ns >= TEST_LAUNCH_S * 1e9):
+      self.slow_hint = "none"  # the model's from here
 
     if self.slow_hint == "glide":
       self.hint_left = max(SLOW_HINT_GLIDE_S - (now - self._hint_ns) / 1e9, 0.)
@@ -173,9 +188,9 @@ class MazdaLong:
       self._pressed[name] = None
       held_s = (nanos - since) / 1e9
       # short presses step the bars while openpilot has the bus; the stock radar handles them otherwise. In a race
-      # test distance+ starts a test stop, or calls one off
+      # test distance+ starts a test stop, or calls one and its launch off
       if test_stop and name == "more" and held_s < TAKEOVER_HOLD_S:
-        self.slow_hint = "none" if self.slow_hint == "testStop" else "testStop"
+        self.slow_hint = "none" if self.slow_hint in ("testStop", "testLaunch") else "testStop"
       elif radar_owned and name == "more" and held_s < TAKEOVER_HOLD_S:
         self.bars = min(self.bars + 1, 4)
       elif radar_owned and name == "less" and held_s < POLICE_HOLD_S:

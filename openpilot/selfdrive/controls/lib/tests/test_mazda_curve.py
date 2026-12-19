@@ -8,8 +8,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_PROFILE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, \
   PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, \
   PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, SLOW_HINT_PULL_HOLDOFF, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, \
-  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, STOP_AGAIN_ACCEL, TEST_STOP_HOLD_ACCEL, StopFlagHysteresis, final_stop_accel, longitudinal_source, \
-  path_lat_accel, plan_implied_accel
+  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, STOP_AGAIN_ACCEL, TEST_LAUNCH_ACCEL, TEST_LAUNCH_MAX, TEST_LAUNCH_T, TEST_STOP_HOLD_ACCEL, \
+  StopFlagHysteresis, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -217,7 +217,26 @@ class TestPlanBrake:
     standing = [sh.update("testStop", 0., 0.2) for _ in range(round(4. / DT_MDL))]
     assert max(np.diff([moving[-1], *standing])) <= PLAN_BRAKE_RATE_UP * DT_MDL + 1e-9  # the braking eased off ...
     assert standing[-1] == TEST_STOP_HOLD_ACCEL  # ... to the request of a stop of the model's
-    assert sh.update("none", TEST_STOP_HOLD_ACCEL, 0.2) is None  # the hold over: the model's from the first frame
+    assert sh.update("none", TEST_STOP_HOLD_ACCEL, 0.2) is None  # called off standing: the model's from the first frame
+
+  def test_a_test_launch_replays_the_models_launch_under_its_cap(self):
+    sh = SlowHint()
+    for _ in range(round(4. / DT_MDL)):
+      assert sh.model_action("testStop") is None  # the model's own all through the stop
+      sh.update("testStop", 0., 0.2)
+    lead_in = round(-TEST_LAUNCH_T[0] / DT_MDL)
+    replay = []
+    for _ in range(round(6. / DT_MDL)):
+      replay.append(sh.model_action("testLaunch"))
+      assert sh.update("testLaunch", TEST_STOP_HOLD_ACCEL, 0.2) == TEST_LAUNCH_MAX  # the hold's cap gone, the launch's there
+    accels, stops = [a for a, _ in replay], [stop for _, stop in replay]
+    assert accels[0] == TEST_LAUNCH_ACCEL[0] and TEST_STOP_HOLD_ACCEL < accels[0] < 0.  # from about where the hold stood
+    assert stops == [True] * lead_in + [False] * (len(replay) - lead_in)  # the flag drops once ...
+    assert accels[lead_in] == TEST_LAUNCH_ACCEL[TEST_LAUNCH_T.index(0.)] and 0. < accels[lead_in] < 0.1  # ... the request barely positive, as the model's
+    assert min(np.diff(accels)) >= 0. and max(np.diff(accels)) <= 0.61 * DT_MDL  # and rises as gently
+    assert accels[-1] == TEST_LAUNCH_ACCEL[-1] > TEST_LAUNCH_MAX  # past the table its last value, the cap's to hold
+    assert sh.model_action("none") is None and sh.update("none", TEST_LAUNCH_MAX, 2.) is None  # over: the model's at once
+    assert sh.model_action("testLaunch") == (TEST_LAUNCH_ACCEL[0], True)  # another starts from the top
 
   def test_a_test_stop_called_off_moving_is_let_go_gently(self):
     sh = SlowHint()
