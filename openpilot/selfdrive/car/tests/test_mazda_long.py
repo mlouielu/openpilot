@@ -1,8 +1,9 @@
 from opendbc.car.can_definitions import CanData
+from opendbc.car.mazda import radar_race
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
-                                             SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, \
-                                             follow_time, lead_distance_level, parse_combo_request
+                                             RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
+                                             TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, lead_distance_level, parse_combo_request
 
 DT_NS = 100_000_000  # CRZ_BTNS at 10 Hz
 
@@ -392,6 +393,13 @@ class TestMazdaLong:
     ml = MazdaLong(car.CarParams(brand="toyota", openpilotLongitudinalControl=True))
     ml.update([(DT_NS, [btns(more=True)])], False, False)
     assert not ml.enabled and not ml.want_openpilot
+
+
+class TestRaceTestModes:
+  def test_the_labels_modes_are_opendbcs(self):
+    modes = (radar_race.RACE, radar_race.HOLD_SILENCE, radar_race.RADAR_FIRST, radar_race.LAUNCH_FIRST, radar_race.STOP_BITS_KEPT)
+    assert tuple(RACE_TEST_NAMES) == modes == tuple(range(1, len(modes) + 1))
+    assert RACE_TEST_FIRST_FRAME == radar_race.FIRST_FRAME_MODES
 
 
 class TestComboRequest:
