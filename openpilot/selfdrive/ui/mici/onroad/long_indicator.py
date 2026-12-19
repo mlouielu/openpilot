@@ -4,7 +4,7 @@ import numpy as np
 import raylib_nb as rl
 from opendbc.car.mazda.aeb_replay import CRZ_CTRL_COMBOS, MOVING_COMBOS, REPLAY_MAX_SPEED, AEB_ABLATION_SUITE
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.car.mazda_long import STOP_INTERLEAVE_NAMES
+from openpilot.selfdrive.car.mazda_long import RACE_TEST_NAMES, STOP_INTERLEAVE_NAMES
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -239,9 +239,56 @@ def stop_test_tapped(pos) -> bool:
   return True
 
 
+# developer only: MazdaRaceTest (cleared at every start). In the camera view's lower left on the Mazda with openpilot
+# longitudinal, above the CRZ_CTRL button when that shows, and a tap cycles it off -> m1 -> m2 -> off
+_race_test: tuple[int, float] = (0, float('-inf'))  # (MazdaRaceTest, monotonic read time)
+_race_rect: rl.Rectangle | None = None
+
+
+def _read_race_test() -> int:
+  global _race_test
+  t = time.monotonic()
+  if t - _race_test[1] > 1.:
+    v = ui_state.params.get("MazdaRaceTest")
+    _race_test = (v if v in RACE_TEST_NAMES else 0, t)
+  return _race_test[0]
+
+
+def draw_race_test_label(rect: rl.Rectangle) -> None:
+  """The race test that runs while the radar keeps the bus: off, m1 or m2"""
+  global _race_rect
+  _race_rect = None
+  if not (ui_state.started and ui_state.sm['stockAcc'].followBars > 0):
+    return
+  mode = _read_race_test()
+  text = f"RACE TEST: {RACE_TEST_NAMES.get(mode, 'off')}"
+  font = gui_app.font(FontWeight.SEMI_BOLD)
+  size = measure_text_cached(font, text, STOP_TEST_FONT_SIZE)
+  height = size.y + STOP_TEST_PAD
+  bottom = _combo_rect.y if _combo_rect is not None else rect.y + rect.height
+  _race_rect = rl.Rectangle(rect.x + COMBO_BUTTON_MARGIN, bottom - COMBO_BUTTON_MARGIN - height,
+                            size.x + 2 * STOP_TEST_PAD, height)
+  fill = (150, 60, 40) if mode else (30, 40, 50)
+  rl.draw_rectangle_rounded(_race_rect, 0.3, 8, rl.Color(*fill, 220))
+  rl.draw_rectangle_rounded_lines_ex(_race_rect, 0.3, 8, 2, rl.Color(255, 255, 255, 140))
+  rl.draw_text_ex(font, text, rl.Vector2(_race_rect.x + STOP_TEST_PAD, _race_rect.y + STOP_TEST_PAD / 2),
+                  STOP_TEST_FONT_SIZE, 0, rl.WHITE)
+
+
+def race_test_tapped(pos) -> bool:
+  """A tap on the label moves the race test on to the next mode"""
+  global _race_test
+  if not _hit(_race_rect, pos, 0):
+    return False
+  nxt = (_race_test[0] + 1) % (len(RACE_TEST_NAMES) + 1)
+  ui_state.params.put("MazdaRaceTest", nxt)
+  _race_test = (nxt, time.monotonic())
+  return True
+
+
 def long_source_tapped(pos) -> bool:
   """A tap on the source label cycles the set-speed pull, blended and model-led, on the plan brake's steps its mode"""
-  if combo_button_tapped(pos) or stop_test_tapped(pos):
+  if combo_button_tapped(pos) or stop_test_tapped(pos) or race_test_tapped(pos):
     return True
   pad_y = PLAN_GAP / 2  # the labels are near each other: each takes its half of the gap
   if _hit(_plan_rect, pos, pad_y):

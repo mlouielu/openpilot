@@ -366,6 +366,30 @@ class MazdaStopInterleave:
     return self._variant
 
 
+RACE_TEST_NAMES = {1: "m1 race", 2: "m2 hold silence"}
+
+
+class MazdaRaceTest:
+  """MazdaRaceTest, developer only, cleared at every start: while the radar keeps the bus, openpilot's own engaged
+  CRZ_INFO behind each of the radar's frames instead of stock+OP's copy (opendbc radar_race.py). 1 that, 2 that and
+  the radar silenced for the holds openpilot makes, 0 or anything else off. 0 off the Mazda"""
+  def __init__(self, CP: car.CarParams, params):
+    self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
+    self._params = params
+    self._mode = 0
+    self._read_t = float('-inf')
+
+  def mode(self) -> int:
+    if not self.enabled:
+      return 0
+    t = time.monotonic()
+    if t - self._read_t > 1.:
+      self._read_t = t
+      v = self._params.get("MazdaRaceTest")
+      self._mode = v if v in RACE_TEST_NAMES else 0
+    return self._mode
+
+
 class MazdaPlanBrake:
   """MazdaPlanBrake, the on-screen switch of the plan brake: 0 off, 1 gentle, 2 standard, 3 early, 4 late (gentle's
   profiles), for the planner. 0 off the Mazda"""
