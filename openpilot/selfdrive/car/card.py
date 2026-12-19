@@ -242,8 +242,8 @@ class Car:
       self.mazda_aeb_replay.set_moving_index(self.CI.CC.moving_index)
       # developer only: with the radar silenced, stock+OP's radar frames put back between openpilot's own at its stops
       self.CI.CC.stop_interleave_variant = self.mazda_stop_interleave.variant()
-      # developer only: while the radar keeps the bus, openpilot's own engaged frames behind the radar's, and with 2
-      # the radar silenced for openpilot's holds
+      # developer only: while the radar keeps the bus, openpilot's own engaged frames behind the radar's, and from 2
+      # on the radar silenced for openpilot's holds
       # (only with stock+OP switched on: the plan is openpilot's then)
       self.CI.CC.race_test_mode = self.mazda_race_test.mode() if self.mazda_stock_acc.stock_op() else 0
       self.CI.CC.radar_release_requested = probe or not self.mazda_long.want_openpilot

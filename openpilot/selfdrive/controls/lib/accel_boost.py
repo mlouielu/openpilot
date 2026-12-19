@@ -1351,6 +1351,36 @@ class SlowHint:
     return self.cap
 
 
+# Stop flag hysteresis, the Mazda's race tests 3 and 4 (MazdaRaceTest), developer only. There the stop is let go on the
+# plan's first frame without the stop flag, as upstream's long control leaves its stopping state (longcontrol.py
+# long_control_state_trans: no count). The flag is a bare threshold, should_stop: under 0.3 m/s and the request under
+# 0.1. A request rising slowly through 0.1 chatters there: at the launch of route 9b the model's flag went go, stop,
+# stop, go, go, stop, go, go, go, stop and then go for good, over 0.5 s, its raw request 0.09 to 0.11. Upstream's long
+# control follows the flag from state to state; here each go is a launch begun, the radar asked back and the hold
+# unlatched, and that one would have begun four times and been called off three.
+# A Schmitt trigger, hysteresis switching against chatter at a threshold (Liberzon, Switching in Systems and Control,
+# 2003): going is upstream's own rule, on its first frame; having gone, the flag is a stop again only once upstream's
+# says so and the request going out is under STOP_AGAIN_ACCEL. Moving it is upstream's flag unchanged.
+# HEURISTIC: STOP_AGAIN_ACCEL is the threshold less 0.03, wider than the 0.02 the raw request dithered over at that
+# one launch. And it is read on the request going out, pulled and smoothed, not on the model's raw request the flag
+# comes from, which modeld doesn't publish: there the request rose evenly, 0.10 to 0.17, through the flips. A flag
+# chattering while the request going out is still under STOP_AGAIN_ACCEL passes through
+STOP_AGAIN_ACCEL = 0.07  # m/s^2
+
+
+class StopFlagHysteresis:
+  def __init__(self):
+    self.go = False
+
+  def update(self, should_stop: bool, a_target: float) -> bool:
+    """The stop flag to publish. should_stop: upstream's, a_target: the request going out with it"""
+    if not should_stop:
+      self.go = True
+    elif a_target < STOP_AGAIN_ACCEL:
+      self.go = False
+    return not self.go
+
+
 # Final stop, the Mazda's. The car is held once it's under 0.3 m/s or the model says it should stop, which it says at
 # ~0.5 mph. Below ~2 mph the model's own request fades to -0.45..-0.25 and the car crept at ~1 mph until then: route
 # 33 took 1.9-3.2 s from 3 mph to rest at three stops, ~1 s at two where the model braked firmly to the end. Under

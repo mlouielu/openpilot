@@ -8,7 +8,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_PROFILE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, \
   PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, \
   PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, SLOW_HINT_PULL_HOLDOFF, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, \
-  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, TEST_STOP_HOLD_ACCEL, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
+  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, STOP_AGAIN_ACCEL, TEST_STOP_HOLD_ACCEL, StopFlagHysteresis, final_stop_accel, longitudinal_source, \
+  path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
 MPH = CV.MPH_TO_MS
@@ -233,3 +234,41 @@ class TestPlanBrake:
     assert settle(PlanBrake(), 2.5, plan(2.5, 0.), GENTLE) is not None  # gentle brakes on to the end, ...
     assert settle(PlanBrake(), 0.8, plan(0.8, 0.), GENTLE) is None  # ... but for the last crawl
 
+
+class TestStopFlagHysteresis:
+  # the launch of route 9b, seg 3, +3.94 to +4.49 s, a plan frame each: (the model's stop flag, the plan's request)
+  LAUNCH_9B = [(True, 0.083), (False, 0.097), (True, 0.107), (True, 0.117), (False, 0.127), (False, 0.135), (True, 0.142), (False, 0.149),
+               (False, 0.154), (False, 0.160), (True, 0.163), (False, 0.173)]
+
+  def held(self) -> StopFlagHysteresis:
+    hyst = StopFlagHysteresis()
+    assert all(hyst.update(True, TEST_STOP_HOLD_ACCEL) for _ in range(20))
+    return hyst
+
+  def test_the_flag_that_flipped_goes_once(self):
+    hyst = self.held()
+    flags = [hyst.update(stop, a) for stop, a in self.LAUNCH_9B]
+    assert sum(not stop for stop, _ in self.LAUNCH_9B[1:]) < len(self.LAUNCH_9B) - 1  # upstream's flipped ...
+    assert flags == [True] + [False] * (len(self.LAUNCH_9B) - 1)  # ... this one goes on upstream's first frame, and stays
+
+  def test_going_is_upstreams_first_frame(self):
+    hyst = self.held()
+    assert hyst.update(True, 0.09)  # a request under the threshold isn't a go, whatever the band
+    assert not hyst.update(False, -0.05)  # upstream says go: go, whatever the request
+
+  def test_a_stop_again_once_the_request_is_under_the_band(self):
+    hyst = self.held()
+    hyst.update(False, 0.12)
+    assert not hyst.update(True, STOP_AGAIN_ACCEL + 0.01)
+    assert hyst.update(True, STOP_AGAIN_ACCEL - 0.01)
+    assert hyst.update(True, STOP_AGAIN_ACCEL + 0.01)  # and stays one until upstream says go
+
+  def test_moving_it_is_upstreams_flag(self):
+    hyst = StopFlagHysteresis()
+    for a in (-1.5, -0.5, 0., 0.5):
+      assert not hyst.update(False, a)  # over 0.3 m/s upstream never flags a stop
+    assert hyst.update(True, -0.5)  # braked to a standstill: a stop on upstream's first frame
+
+  def test_chatter_under_the_band_passes(self):
+    hyst = self.held()
+    assert [hyst.update(stop, 0.) for stop in (False, True, False, True)] == [False, True, False, True]

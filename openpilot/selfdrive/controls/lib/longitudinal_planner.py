@@ -9,8 +9,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import BLEND_FOLLOW_MARGIN, CATCHUP_LEAD_GAP, CATCHUP_MIN_GRADE, DEADBAND_MPC_BIAS, AccelBoost, CatchUp, \
   ClosingGlide, CurveLimit, CutInSoftening, GapDeadband, GradeEstimate, LeadApproach, LeadSmoothing, LeadSpeedFilter, OutputSmoother, RadarView, \
-  SetSpeedBlend, PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, bend_entry_floor, \
-  bend_floor, lead_braking, longitudinal_source, model_pull, mpc_headway, path_lat_accel, plan_implied_accel
+  SetSpeedBlend, PLAN_BRAKE_SHADOW, PlanBrake, SafetyNet, SlowHint, StopFlagHysteresis, final_stop_accel, SetSpeedLowered, SetSpeedPull, StoppedLeadMemory, \
+  bend_entry_floor, bend_floor, lead_braking, longitudinal_source, model_pull, mpc_headway, path_lat_accel, plan_implied_accel
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -19,7 +19,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.mazda_long import LONG_MODE_MODEL, STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, MazdaLongMode, MazdaPlanBrake, follow_time
+from openpilot.selfdrive.car.mazda_long import LONG_MODE_MODEL, STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, MazdaLongMode, MazdaPlanBrake, \
+                                             MazdaRaceTest, MazdaStockAccMode, RACE_TEST_FIRST_FRAME, follow_time
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -67,6 +68,10 @@ class LongitudinalPlanner:
     self.mazda_plan_brake = MazdaPlanBrake(CP, Params())
     self.final_stop = mazda_long  # and brakes on through the last of a stop instead of creeping to the hold
     self.slow_hint = SlowHint() if mazda_long else None  # and glides or stops when the driver hints at it with RES
+    # developer only, race tests 3 and 4: the launch is on the first frame without the stop flag, so it mustn't chatter
+    self.stop_hysteresis = StopFlagHysteresis()
+    self.mazda_race_test = MazdaRaceTest(CP, Params())
+    self.mazda_stock_acc = MazdaStockAccMode(CP, Params())
     self.plan_brake_log = (0, float('nan'), float('nan'), 0.)  # mode, cap, implied, path sideways accel
     self.set_lowered = SetSpeedLowered()  # and slows as upstream does when the driver lowers the set speed
     # and the request changes no faster than its stock MRCC's, across the switches between them
@@ -303,6 +308,9 @@ class LongitudinalPlanner:
     if self.smoother is not None:
       self.output_a_target = self.smoother.update(float(self.output_a_target), v_ego,
                                                   emergency=self.fcw or lead_braking(radar.leadOne, v_ego))
+    steady_stop = self.stop_hysteresis.update(self.output_should_stop, float(self.output_a_target))
+    if self.mazda_race_test.mode() in RACE_TEST_FIRST_FRAME and self.mazda_stock_acc.stock_op():
+      self.output_should_stop = steady_stop
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

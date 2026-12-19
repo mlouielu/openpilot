@@ -394,13 +394,15 @@ class MazdaStopInterleave:
     return self._variant
 
 
-RACE_TEST_NAMES = {1: "m1 race", 2: "m2 hold silence"}
+RACE_TEST_NAMES = {1: "m1 race", 2: "m2 hold silence", 3: "m3 radar first", 4: "m4 launch first"}
+RACE_TEST_FIRST_FRAME = (3, 4)  # opendbc radar_race.py FIRST_FRAME_MODES: the launch on the plan's first frame asking to go
 
 
 class MazdaRaceTest:
   """MazdaRaceTest, developer only, cleared at every start: while the radar keeps the bus, openpilot's own engaged
   CRZ_INFO behind each of the radar's frames instead of stock+OP's copy (opendbc radar_race.py). 1 that, 2 that and
-  the radar silenced for the holds openpilot makes, 0 or anything else off. 0 off the Mazda"""
+  the radar silenced for the holds openpilot makes, 3 and 4 as 2 with the launch on the plan's first frame asking to
+  go (3 the radar back before the launch, 4 the launch first), 0 or anything else off. 0 off the Mazda"""
   def __init__(self, CP: car.CarParams, params):
     self.enabled = CP.brand == "mazda" and CP.openpilotLongitudinalControl
     self._params = params
