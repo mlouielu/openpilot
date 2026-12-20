@@ -39,6 +39,13 @@ SLOW_HINT_STOPPED = 0.3  # m/s, the hold has it
 TEST_STOP_HOLD_S = 8.
 TEST_LAUNCH_END_SPEED = 2.  # m/s
 TEST_LAUNCH_S = 10.
+# In race test 7 (own cruise) the test launch is a slow one, for the stretch that mode is about: from the launch until
+# the restarted radar would take a SET again. The planner holds the car at a creep meanwhile (accel_boost.py
+# TEST_CREEP_SPEED, under TEST_LAUNCH_END_SPEED, so the speed doesn't end it), and it is over at the radar's first
+# frame with ACC_SET_ALLOWED or after TEST_CREEP_S. HEURISTIC: TEST_CREEP_S is the longest the radar withheld it after
+# a return, 17.95 s of 13 returns, and 2 s. Mostly the time ends it: with the PCM's cruise on under openpilot's
+# frames the radar showed ACC_SET_ALLOWED in 18 of 2,108 frames 12 to 60 s after its return
+TEST_CREEP_S = 20.
 # a takeover may also happen while moving, below this speed: the radar's AEB goes off with it
 MOVING_TAKEOVER_MAX_KPH = 130.
 # handed back, the radar restarts and takes no SET for ~12 s: wait for its ACC_SET_ALLOWED, at most this long
@@ -94,6 +101,7 @@ class MazdaLong:
     self._hint_ns = 0
     self._stopped_ns: int | None = None  # since when a test stop has stood
     self._launch_ns = 0  # when its test launch began
+    self._radar_ready = False  # the radar has shown ACC_SET_ALLOWED since
     self._res_down = False
 
   def lead_level(self, gap_s: float | None) -> int | None:
@@ -102,9 +110,10 @@ class MazdaLong:
     return self._lead_level or None
 
   def update(self, can_list: list[tuple[int, list[CanData]]], cc_enabled: bool, radar_owned: bool, v_ego: float = 0.,
-             gas: bool = False, stock_op: bool = False, test_stop: bool = False) -> None:
+             gas: bool = False, stock_op: bool = False, test_stop: bool = False, creep: bool = False) -> None:
     """stock_op: stock+OP is switched on, so openpilot also sets the acceleration while the radar has the bus.
-    test_stop: a race test runs, so a short press of distance+ is a test stop"""
+    test_stop: a race test runs, so a short press of distance+ is a test stop. creep: its test launch is the slow
+    one, until the radar is ready (RACE_TEST_CREEP)"""
     if not self.enabled or not can_list:
       return
     # openpilot drives: it owns the radar, or its acceleration goes out behind the live radar's frames. A RES press
@@ -124,8 +133,9 @@ class MazdaLong:
           if res and not self._res_down:
             self._hint_pressed(nanos, driving, v_ego)
           self._res_down = res
-        elif address == MAZDA_CRZ_INFO and self.radar_booting and len(dat) > 4 and dat[4] & 0x04:
+        elif address == MAZDA_CRZ_INFO and len(dat) > 4 and dat[0] == 0x01 and dat[4] & 0x04:
           self.radar_booting = False  # ACC_SET_ALLOWED: ready
+          self._radar_ready = True
         elif address == MAZDA_CRZ_CTRL and not radar_owned:
           # follow the stock setting while the radar has the bus, 1 is 4 bars ... 4 is 1 bar, 0 cruise unavailable
           setting = (dat[2] >> 2) & 0x7
@@ -155,7 +165,13 @@ class MazdaLong:
       self._stopped_ns = now
     elif now - self._stopped_ns >= TEST_STOP_HOLD_S * 1e9:
       self.slow_hint, self._stopped_ns, self._launch_ns = "testLaunch", None, now
-    if self.slow_hint == "testLaunch" and (v_ego >= TEST_LAUNCH_END_SPEED or now - self._launch_ns >= TEST_LAUNCH_S * 1e9):
+      self._radar_ready = False  # silenced for the hold, or about to be
+    if self.slow_hint != "testLaunch":
+      pass
+    elif creep:
+      if self._radar_ready or now - self._launch_ns >= TEST_CREEP_S * 1e9:
+        self.slow_hint = "none"  # the radar would take a SET again: the model's from here
+    elif v_ego >= TEST_LAUNCH_END_SPEED or now - self._launch_ns >= TEST_LAUNCH_S * 1e9:
       self.slow_hint = "none"  # the model's from here
 
     if self.slow_hint == "glide":
@@ -411,6 +427,7 @@ class MazdaStopInterleave:
 
 RACE_TEST_NAMES = {1: "m1 race", 2: "m2 hold silence", 3: "m3 radar first", 4: "m4 launch first", 5: "m5 stop bits kept",
                    6: "m6 bits, radar on", 7: "m7 own cruise", 8: "m8 rejoin"}
+RACE_TEST_CREEP = (7,)  # opendbc radar_race.py OWN_CRUISE: the test launch is a creep until the radar is ready
 RACE_TEST_FIRST_FRAME = (3, 4, 5, 6, 7, 8)  # opendbc radar_race.py FIRST_FRAME_MODES: the launch on the plan's first frame asking to go
 
 

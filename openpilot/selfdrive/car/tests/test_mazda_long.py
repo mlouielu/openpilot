@@ -4,7 +4,8 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.mazda import radar_race
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
-                                             RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
+                                             RACE_TEST_CREEP, \
+                                             RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, TEST_CREEP_S, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
                                              TEST_LAUNCH_END_SPEED, TEST_LAUNCH_S, TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
                                              lead_distance_level, parse_combo_request
 
@@ -36,11 +37,12 @@ class Car:
     self.gas = False
     self.stock_op = False
     self.test_stop = False
+    self.creep = False
 
   def step(self, *frames: CanData, seconds: float = 0.1) -> None:
     for _ in range(round(seconds * 1e9 / DT_NS)):
       self.t += DT_NS
-      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op, self.test_stop)
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op, self.test_stop, self.creep)
 
   def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
     self.step(btns(less, more), seconds=held_s)
@@ -208,6 +210,26 @@ class TestTestStop:
     assert c.ml.slow_hint == "none"
     c.step(seconds=TEST_STOP_HOLD_S + 1.)
     assert c.ml.slow_hint == "none"  # and no second launch
+
+  def test_a_creep_runs_until_the_radar_is_ready(self):
+    for ready in (True, False):
+      c = self.racing()
+      c.creep = True
+      c.v = 0.
+      c.press(more=True)
+      c.step(crz_info(True), seconds=TEST_STOP_HOLD_S - 0.5)  # ready before the launch is none of its
+      c.step(crz_info(False), seconds=1.)
+      assert c.ml.slow_hint == "testLaunch"
+      c.v = TEST_LAUNCH_END_SPEED + 1.
+      c.step(crz_info(False), seconds=TEST_LAUNCH_S + 1.)
+      assert c.ml.slow_hint == "testLaunch"  # neither the speed nor the launch's time end it
+      if ready:
+        c.step(crz_info(True))
+      else:
+        c.step(crz_info(False), seconds=TEST_CREEP_S - TEST_LAUNCH_S - 2.)
+        assert c.ml.slow_hint == "testLaunch"
+        c.step(crz_info(False), seconds=2.)
+      assert c.ml.slow_hint == "none"
 
   def test_the_hold_starts_over_when_the_car_rolls(self):
     c = self.racing()
@@ -423,6 +445,7 @@ class TestRaceTestModes:
              radar_race.STOP_BITS_RADAR_ON, radar_race.OWN_CRUISE, radar_race.REJOIN)
     assert tuple(RACE_TEST_NAMES) == modes == tuple(range(1, len(modes) + 1))
     assert RACE_TEST_FIRST_FRAME == radar_race.FIRST_FRAME_MODES
+    assert RACE_TEST_CREEP == (radar_race.OWN_CRUISE,)
 
 
 class TestComboRequest:

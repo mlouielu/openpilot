@@ -8,7 +8,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import CURVE_FLOOR, CURVE_PROFILE_FLOOR, CURVE_RATE_DOWN, FINAL_STOP_ACCEL, PLAN_BRAKE_FLOOR, \
   PLAN_BRAKE_GENTLE, PLAN_BRAKE_GLIDE_ACCEL, PLAN_BRAKE_EARLY, PLAN_BRAKE_LATE, PLAN_BRAKE_PROFILES, PLAN_BRAKE_RATE_DOWN, PLAN_BRAKE_RELEASE, \
   PLAN_BRAKE_STANDARD, SET_LOWERED_TIME, SLOW_HINT_PULL_HOLDOFF, SLOW_HINT_STOP_START, CurveLimit, PlanBrake, SetSpeedLowered, SlowHint, curve_accel, \
-  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, STOP_AGAIN_ACCEL, TEST_LAUNCH_ACCEL, TEST_LAUNCH_MAX, TEST_LAUNCH_T, TEST_STOP_HOLD_ACCEL, \
+  FINAL_STOP_FIRMEST, PLAN_BRAKE_RATE_UP, STOP_AGAIN_ACCEL, TEST_CREEP_MAX, TEST_CREEP_SPEED, \
+  TEST_LAUNCH_ACCEL, TEST_LAUNCH_MAX, TEST_LAUNCH_T, TEST_STOP_HOLD_ACCEL, \
   StopFlagHysteresis, final_stop_accel, longitudinal_source, path_lat_accel, plan_implied_accel
 
 T_IDXS = [10. * (i / 32) ** 2 for i in range(33)]  # like ModelConstants.T_IDXS
@@ -237,6 +238,17 @@ class TestPlanBrake:
     assert accels[-1] == TEST_LAUNCH_ACCEL[-1] > TEST_LAUNCH_MAX  # past the table its last value, the cap's to hold
     assert sh.model_action("none") is None and sh.update("none", TEST_LAUNCH_MAX, 2.) is None  # over: the model's at once
     assert sh.model_action("testLaunch") == (TEST_LAUNCH_ACCEL[0], True)  # another starts from the top
+
+  def test_a_creep_holds_its_speed(self):
+    sh, v = SlowHint(), 0.
+    for _ in range(round(20. / DT_MDL)):
+      cap = sh.update("testLaunch", 0., v, creep=True)
+      assert abs(cap) <= TEST_CREEP_MAX
+      v = max(v + cap * DT_MDL, 0.)  # a car that follows the cap
+      assert v <= TEST_CREEP_SPEED + 1e-6  # first order: no overshoot
+    assert TEST_CREEP_SPEED - 0.05 < v
+    assert sh.update("testLaunch", 0., 3., creep=True) == -TEST_CREEP_MAX  # faster, down a slope: braked gently
+    assert sh.update("testLaunch", 0., 0.) == TEST_LAUNCH_MAX
 
   def test_a_test_stop_called_off_moving_is_let_go_gently(self):
     sh = SlowHint()

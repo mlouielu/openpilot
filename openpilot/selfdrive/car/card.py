@@ -25,7 +25,7 @@ from openpilot.selfdrive.car.can_align import can_align_frame
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
 from openpilot.selfdrive.car.mazda_long import (MOVING_TAKEOVER_MAX_KPH, MazdaAebReplay, MazdaLong, MazdaRadarProbe,
-                                                MazdaRaceTest, MazdaStockAccMode, MazdaStopInterleave)
+                                                MazdaRaceTest, MazdaStockAccMode, MazdaStopInterleave, RACE_TEST_CREEP)
 
 REPLAY = "REPLAY" in os.environ
 
@@ -197,7 +197,8 @@ class Car:
     stock_op = self.mazda_stock_acc.stock_op()
     # developer only: while a race test runs, a short press of distance+ is a test stop
     self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed,
-                           stock_op, test_stop=stock_op and self.mazda_race_test.mode() != 0)
+                           stock_op, test_stop=stock_op and self.mazda_race_test.mode() != 0,
+                           creep=self.mazda_race_test.mode() in RACE_TEST_CREEP)
     if self.mazda_long.bars != bars:
       self.params.put("MazdaFollowBars", self.mazda_long.bars)
 
