@@ -41,7 +41,7 @@ TEST_LAUNCH_END_SPEED = 2.  # m/s
 TEST_LAUNCH_S = 10.
 # In race test 7 (own cruise) the test launch is a slow one, for the stretch that mode is about: from the launch until
 # the restarted radar would take a SET again. The planner holds the car at a creep meanwhile (accel_boost.py
-# TEST_CREEP_SPEED, under TEST_LAUNCH_END_SPEED, so the speed doesn't end it), and it is over at the radar's first
+# TEST_CREEP_SPEED; the speed doesn't end it), and it is over at the radar's first
 # frame with ACC_SET_ALLOWED or after TEST_CREEP_S. HEURISTIC: TEST_CREEP_S is the longest the radar withheld it after
 # a return, 17.95 s of 13 returns, and 2 s. Mostly the time ends it: with the PCM's cruise on under openpilot's
 # frames the radar showed ACC_SET_ALLOWED in 18 of 2,108 frames 12 to 60 s after its return

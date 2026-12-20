@@ -247,7 +247,7 @@ class TestPlanBrake:
       v = max(v + cap * DT_MDL, 0.)  # a car that follows the cap
       assert v <= TEST_CREEP_SPEED + 1e-6  # first order: no overshoot
     assert TEST_CREEP_SPEED - 0.05 < v
-    assert sh.update("testLaunch", 0., 3., creep=True) == -TEST_CREEP_MAX  # faster, down a slope: braked gently
+    assert sh.update("testLaunch", 0., TEST_CREEP_SPEED + 2., creep=True) == -TEST_CREEP_MAX  # faster, down a slope: braked gently
     assert sh.update("testLaunch", 0., 0.) == TEST_LAUNCH_MAX
 
   def test_a_test_stop_called_off_moving_is_let_go_gently(self):

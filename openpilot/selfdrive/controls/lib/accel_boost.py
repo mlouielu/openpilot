@@ -1329,10 +1329,11 @@ TEST_LAUNCH_MAX = 0.5  # m/s^2
 # (Astrom and Murray, Feedback Systems, 2008, cruise control: proportional feedback on an integrator). No integral
 # term: a steady error on a slope is of no matter to the test. Still a cap: under it the replay, the MPC and the other
 # caps bound the request as before, so a car ahead still holds it.
-# HEURISTICS: TEST_CREEP_SPEED is above the 1.0 m/s the radar is to be silenced under and the idle creep's 0.9 m/s,
-# and under TEST_LAUNCH_END_SPEED; TEST_CREEP_MAX is under the 0.66 the plan asked, at the median, as the car first
+# HEURISTICS: TEST_CREEP_SPEED is above the 1.75 m/s the radar silenced for the hold is given back at (opendbc
+# radar_race.py EARLY_RETURN_SPEED), by as much as that is above the 1.0 m/s it is silenced under; TEST_CREEP_MAX
+# is under the 0.66 the plan asked, at the median, as the car first
 # rolled at the model's own launches; TEST_CREEP_GAIN's time constant of 2 s is a choice
-TEST_CREEP_SPEED = 1.5  # m/s
+TEST_CREEP_SPEED = 2.5  # m/s
 TEST_CREEP_MAX = 0.3  # m/s^2
 TEST_CREEP_GAIN = 0.5  # 1/s
 
