@@ -4,8 +4,8 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.mazda import radar_race
 from opendbc.car.structs import car
 from openpilot.selfdrive.car.mazda_long import MazdaLong, MAZDA_CRZ_BTNS, MAZDA_CRZ_CTRL, MAZDA_CRZ_INFO, MAZDA_PT_BUS, POLICE_HOLD_S, \
-                                             RACE_TEST_CREEP, \
-                                             RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, TEST_CREEP_S, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
+                                             RACE_TEST_CREEP_S, \
+                                             RACE_TEST_FIRST_FRAME, RACE_TEST_NAMES, SLOW_HINT_DOUBLE_S, SLOW_HINT_GLIDE_S, TAKEOVER_HOLD_S, \
                                              TEST_LAUNCH_END_SPEED, TEST_LAUNCH_S, TEST_STOP_HOLD_S, LEAD_LEVEL_EDGES_S, SwitchChime, follow_time, \
                                              lead_distance_level, parse_combo_request
 
@@ -22,9 +22,10 @@ def crz_ctrl(setting: int) -> CanData:
   return CanData(MAZDA_CRZ_CTRL, bytes([0, 0, setting << 2, 0, 0, 0, 0, 0]), MAZDA_PT_BUS)
 
 
-def crz_info(set_allowed: bool) -> CanData:
-  # the radar's own, idle: byte 4 0xc0, ACC_SET_ALLOWED adds 0x04
-  return CanData(MAZDA_CRZ_INFO, bytes.fromhex("01ffe3ff") + bytes([0xc4 if set_allowed else 0xc0]) + bytes.fromhex("8000c0"), MAZDA_PT_BUS)
+def crz_info(set_allowed: bool, engaged: bool = False) -> CanData:
+  # the radar's own, idle: byte 4 0xc0, ACC_SET_ALLOWED adds 0x04, ACC_ACTIVE 0x02
+  byte4 = 0xc0 | (0x04 if set_allowed else 0) | (0x02 if engaged else 0)
+  return CanData(MAZDA_CRZ_INFO, bytes.fromhex("01ffe3ff") + bytes([byte4]) + bytes.fromhex("8000c0"), MAZDA_PT_BUS)
 
 
 class Car:
@@ -37,12 +38,12 @@ class Car:
     self.gas = False
     self.stock_op = False
     self.test_stop = False
-    self.creep = False
+    self.creep_s = 0.
 
   def step(self, *frames: CanData, seconds: float = 0.1) -> None:
     for _ in range(round(seconds * 1e9 / DT_NS)):
       self.t += DT_NS
-      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op, self.test_stop, self.creep)
+      self.ml.update([(self.t, list(frames))], self.enabled, self.owned, self.v, self.gas, self.stock_op, self.test_stop, self.creep_s)
 
   def press(self, less: bool = False, more: bool = False, held_s: float = 0.2) -> None:
     self.step(btns(less, more), seconds=held_s)
@@ -211,25 +212,67 @@ class TestTestStop:
     c.step(seconds=TEST_STOP_HOLD_S + 1.)
     assert c.ml.slow_hint == "none"  # and no second launch
 
-  def test_a_creep_runs_until_the_radar_is_ready(self):
-    for ready in (True, False):
+  def test_every_launch_is_a_creep_until_the_radar_has_joined(self):
+    for joined in (True, False):
       c = self.racing()
-      c.creep = True
+      c.creep_s = 20.
+      assert c.ml.slow_hint == "none"  # under way: none
       c.v = 0.
-      c.press(more=True)
-      c.step(crz_info(True), seconds=TEST_STOP_HOLD_S - 0.5)  # ready before the launch is none of its
-      c.step(crz_info(False), seconds=1.)
-      assert c.ml.slow_hint == "testLaunch"
-      c.v = TEST_LAUNCH_END_SPEED + 1.
-      c.step(crz_info(False), seconds=TEST_LAUNCH_S + 1.)
-      assert c.ml.slow_hint == "testLaunch"  # neither the speed nor the launch's time end it
-      if ready:
-        c.step(crz_info(True))
-      else:
-        c.step(crz_info(False), seconds=TEST_CREEP_S - TEST_LAUNCH_S - 2.)
-        assert c.ml.slow_hint == "testLaunch"
-        c.step(crz_info(False), seconds=2.)
+      c.step(crz_info(False, engaged=True), seconds=3.)  # the radar's last frames before the hold's silence
+      c.step(seconds=5.)
       assert c.ml.slow_hint == "none"
+      c.v = 1.
+      c.step(crz_info(False), seconds=19.)
+      assert c.ml.slow_hint == "creep" and 0.5 < c.ml.hint_left < 1.5
+      c.step(crz_info(False, engaged=True) if joined else crz_info(False), seconds=0.5)
+      assert c.ml.slow_hint == ("none" if joined else "creep")
+      c.step(crz_info(False), seconds=1.)
+      assert c.ml.slow_hint == "none"  # the time is up, and no second creep without a standstill
+
+  def test_no_creep_beside_an_engaged_radar_nor_outside_its_modes(self):
+    for creep_s, frame in ((20., crz_info(False, engaged=True)), (0., crz_info(False))):
+      c = self.racing()
+      c.creep_s = creep_s
+      c.v = 0.
+      c.step(frame, seconds=3.)
+      c.v = 1.
+      c.step(frame, seconds=1.)
+      assert c.ml.slow_hint == "none"
+
+  def test_a_creep_called_off(self):
+    for what in ("res", "gas", "disengaged", "more"):
+      c = self.racing()
+      c.creep_s = 20.
+      c.v = 0.
+      c.step(seconds=3.)
+      c.v = 1.
+      c.step(seconds=1.)
+      assert c.ml.slow_hint == "creep"
+      if what == "res":
+        res(c)
+      elif what == "gas":
+        c.gas = True
+        c.step()
+        c.gas = False
+      elif what == "disengaged":
+        c.enabled = False
+        c.step()
+        c.enabled = True
+      else:
+        c.press(more=True)
+      c.step(seconds=1.)
+      assert c.ml.slow_hint == ("testStop" if what == "more" else "none"), what
+
+  def test_a_test_launch_goes_over_into_the_creep(self):
+    c = self.racing()
+    c.creep_s = 20.
+    c.v = 0.
+    c.press(more=True)
+    c.step(seconds=TEST_STOP_HOLD_S + 0.5)
+    assert c.ml.slow_hint == "testLaunch"
+    c.v = TEST_LAUNCH_END_SPEED
+    c.step(seconds=1.)
+    assert c.ml.slow_hint == "creep"
 
   def test_the_hold_starts_over_when_the_car_rolls(self):
     c = self.racing()
@@ -445,7 +488,7 @@ class TestRaceTestModes:
              radar_race.STOP_BITS_RADAR_ON, radar_race.OWN_CRUISE, radar_race.REJOIN)
     assert tuple(RACE_TEST_NAMES) == modes == tuple(range(1, len(modes) + 1))
     assert RACE_TEST_FIRST_FRAME == radar_race.FIRST_FRAME_MODES
-    assert RACE_TEST_CREEP == (radar_race.OWN_CRUISE,)
+    assert tuple(RACE_TEST_CREEP_S) == radar_race.OWN_CRUISE_MODES
 
 
 class TestComboRequest:

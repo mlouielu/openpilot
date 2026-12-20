@@ -25,7 +25,7 @@ from openpilot.selfdrive.car.can_align import can_align_frame
 from openpilot.selfdrive.car.stock_acc import StockAcc
 from openpilot.selfdrive.car.mazda_fuel import MazdaFuel
 from openpilot.selfdrive.car.mazda_long import (MOVING_TAKEOVER_MAX_KPH, MazdaAebReplay, MazdaLong, MazdaRadarProbe,
-                                                MazdaRaceTest, MazdaStockAccMode, MazdaStopInterleave, RACE_TEST_CREEP)
+                                                MazdaRaceTest, MazdaStockAccMode, MazdaStopInterleave, RACE_TEST_CREEP_S)
 
 REPLAY = "REPLAY" in os.environ
 
@@ -198,7 +198,7 @@ class Car:
     # developer only: while a race test runs, a short press of distance+ is a test stop
     self.mazda_long.update(can_list, self.sm['carControl'].enabled, self.radar_owned, CS.vEgo, CS.gasPressed,
                            stock_op, test_stop=stock_op and self.mazda_race_test.mode() != 0,
-                           creep=self.mazda_race_test.mode() in RACE_TEST_CREEP)
+                           creep_s=RACE_TEST_CREEP_S.get(self.mazda_race_test.mode(), 0.) if stock_op else 0.)
     if self.mazda_long.bars != bars:
       self.params.put("MazdaFollowBars", self.mazda_long.bars)
 
@@ -296,6 +296,7 @@ class Car:
       sa_send.stockAcc.followBars = self.mazda_long.bars
       sa_send.stockAcc.slowHint = self.mazda_long.slow_hint
       sa_send.stockAcc.slowHintLeft = self.mazda_long.hint_left
+      sa_send.stockAcc.raceTest = self.mazda_race_test.mode() if self.mazda_stock_acc.stock_op() else 0
       shadow = getattr(self.CI.CC, "shadow", None)  # getattr: an opendbc without it must not crash card
       sa_send.stockAcc.radarShadowArmed = self.mazda_stock_acc.stock_op() and shadow is not None
       sa_send.stockAcc.radarShadow = bool(getattr(shadow, "active", False))

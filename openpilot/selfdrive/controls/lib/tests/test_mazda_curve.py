@@ -249,6 +249,10 @@ class TestPlanBrake:
     assert TEST_CREEP_SPEED - 0.05 < v
     assert sh.update("testLaunch", 0., TEST_CREEP_SPEED + 2., creep=True) == -TEST_CREEP_MAX  # faster, down a slope: braked gently
     assert sh.update("testLaunch", 0., 0.) == TEST_LAUNCH_MAX
+    assert sh.update("creep", 0., TEST_CREEP_SPEED) == 0.  # the hint alone is the creep
+    for _ in range(round(5. / DT_MDL)):
+      cap = sh.update("none", 0., TEST_CREEP_SPEED)
+    assert cap is None  # let go, eased out
 
   def test_a_test_stop_called_off_moving_is_let_go_gently(self):
     sh = SlowHint()

@@ -20,7 +20,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.mazda_long import LONG_MODE_MODEL, STOP_DISTANCE_M, MazdaBlended, MazdaFollowBars, MazdaLongMode, MazdaPlanBrake, \
-                                             MazdaRaceTest, MazdaStockAccMode, RACE_TEST_CREEP, RACE_TEST_FIRST_FRAME, follow_time
+                                             MazdaRaceTest, MazdaStockAccMode, RACE_TEST_CREEP_S, RACE_TEST_FIRST_FRAME, follow_time
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -291,7 +291,7 @@ class LongitudinalPlanner:
       self.plan_brake_log = (mode, cap if cap is not None else float('nan'), implied if implied is not None else float('nan'),
                              path_lat_accel(sm['modelV2']))
     if self.slow_hint is not None:
-      cap = self.slow_hint.update(str(sm['stockAcc'].slowHint), a_prev, v_ego, self.mazda_race_test.mode() in RACE_TEST_CREEP)
+      cap = self.slow_hint.update(str(sm['stockAcc'].slowHint), a_prev, v_ego, self.mazda_race_test.mode() in RACE_TEST_CREEP_S)
       if cap is not None:
         candidates.append((cap, LongitudinalPlanSource.e2e, should_stop(v_ego, cap)))
         caps.append("hint")

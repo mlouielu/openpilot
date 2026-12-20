@@ -30,6 +30,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
   radarShadowPriority @11 :Bool;  # the radar is braking hard: its command goes out unless openpilot's brakes more
   radarShadowPcmShare @12 :Float32;  # of the PCM's last second of ACCEL_REQUEST, the part that followed openpilot's copy, 0 to 1; -1 when it can't be told (the two commands agree, or stopped)
   sbsOff @13 :Bool;  # the driver switched the stock collision braking (SBS) off, so stock+OP has none behind it
+  raceTest @14 :UInt8;  # developer only: the race test mode that runs (MazdaRaceTest), 0 none
 
   enum SlowHint {
     none @0;
@@ -37,6 +38,7 @@ struct StockAcc @0xaedffd8f31e7b55d {
     stop @2;  # RES twice quickly: brake to a stop, e.g. at a yellow light the model would drive through
     testStop @3;  # developer only, distance+ in a race test: brake to a stop and hold it
     testLaunch @4;  # then, the hold over: the planner replays a launch of the model's in place of the model's request
+    creep @5;  # developer only, race tests 7 and 8: after a launch the request is capped to a creep until the radar has joined
   }
 
   enum Owner {

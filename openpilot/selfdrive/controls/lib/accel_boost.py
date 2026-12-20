@@ -1323,7 +1323,8 @@ TEST_STOP_HOLD_ACCEL = -0.1  # m/s^2
 TEST_LAUNCH_T = [-0.5, -0.25, 0., 0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.]  # s from the model's stop flag dropping
 TEST_LAUNCH_ACCEL = [-0.05, -0.01, 0.04, 0.11, 0.18, 0.26, 0.36, 0.46, 0.55, 0.70, 0.81]  # m/s^2
 TEST_LAUNCH_MAX = 0.5  # m/s^2
-# In race test 7 the test launch is a creep (mazda_long.py TEST_CREEP_S): the cap is a speed controller's request,
+# In race tests 7 and 8 every launch is a creep (mazda_long.py RACE_TEST_CREEP_S), the hint creep and a test launch
+# there: the cap is a speed controller's request,
 # proportional on the speed error, TEST_CREEP_GAIN * (TEST_CREEP_SPEED - v), bounded by TEST_CREEP_MAX. On a car that
 # follows the request the speed is a first-order lag to TEST_CREEP_SPEED with the time constant 1 / TEST_CREEP_GAIN
 # (Astrom and Murray, Feedback Systems, 2008, cruise control: proportional feedback on an integrator). No integral
@@ -1367,14 +1368,14 @@ class SlowHint:
 
   def update(self, hint: str, a_now: float, v_ego: float = 0., creep: bool = False) -> float | None:
     """The cap on the request for the hint, as custom.StockAcc.SlowHint, None for none. a_now: the request it starts
-    from. creep: a test launch is the slow one"""
+    from. creep: a test launch is a creep too"""
     if hint != self.hint:
       if self.hint == "testStop" and hint in ("none", "testLaunch") and v_ego < TEST_STOP_STANDING:
         self.cap = None  # the test stop's hold is over: the launch's from this frame
       self.hint, self.t = hint, 0.
-    if hint == "testLaunch":
+    if hint in ("testLaunch", "creep"):
       self.cap = TEST_LAUNCH_MAX  # not eased in: the replay starts well under it
-      if creep:
+      if creep or hint == "creep":
         self.cap = float(np.clip(TEST_CREEP_GAIN * (TEST_CREEP_SPEED - v_ego), -TEST_CREEP_MAX, TEST_CREEP_MAX))
       return self.cap
     target = None
