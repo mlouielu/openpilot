@@ -240,7 +240,7 @@ def stop_test_tapped(pos) -> bool:
 
 
 # developer only: MazdaRaceTest (cleared at every start). In the camera view's lower left on the Mazda with openpilot
-# longitudinal, above the CRZ_CTRL button when that shows, and a tap cycles it off -> m1 -> ... -> m6 -> off
+# longitudinal, above the CRZ_CTRL button when that shows, and a tap cycles it off -> m1 -> ... -> m7 -> off
 _race_test: tuple[int, float] = (0, float('-inf'))  # (MazdaRaceTest, monotonic read time)
 _race_rect: rl.Rectangle | None = None
 
@@ -255,7 +255,7 @@ def _read_race_test() -> int:
 
 
 def draw_race_test_label(rect: rl.Rectangle) -> None:
-  """The race test that runs while the radar keeps the bus: off or m1 to m6"""
+  """The race test that runs while the radar keeps the bus: off or m1 to m7"""
   global _race_rect
   _race_rect = None
   if not (ui_state.started and ui_state.sm['stockAcc'].followBars > 0):
