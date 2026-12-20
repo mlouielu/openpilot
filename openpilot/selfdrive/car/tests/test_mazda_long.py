@@ -485,7 +485,7 @@ class TestMazdaLong:
 class TestRaceTestModes:
   def test_the_labels_modes_are_opendbcs(self):
     modes = (radar_race.RACE, radar_race.HOLD_SILENCE, radar_race.RADAR_FIRST, radar_race.LAUNCH_FIRST, radar_race.STOP_BITS_KEPT,
-             radar_race.STOP_BITS_RADAR_ON, radar_race.OWN_CRUISE, radar_race.REJOIN)
+             radar_race.STOP_BITS_RADAR_ON, radar_race.OWN_CRUISE, radar_race.REJOIN, radar_race.STANDBY_HOLD)
     assert tuple(RACE_TEST_NAMES) == modes == tuple(range(1, len(modes) + 1))
     assert RACE_TEST_FIRST_FRAME == radar_race.FIRST_FRAME_MODES
     assert tuple(RACE_TEST_CREEP_S) == radar_race.OWN_CRUISE_MODES

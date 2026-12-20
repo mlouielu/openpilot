@@ -444,9 +444,9 @@ class MazdaStopInterleave:
 
 
 RACE_TEST_NAMES = {1: "m1 race", 2: "m2 hold silence", 3: "m3 radar first", 4: "m4 launch first", 5: "m5 stop bits kept",
-                   6: "m6 bits, radar on", 7: "m7 own cruise", 8: "m8 rejoin"}
-RACE_TEST_CREEP_S = {7: 20., 8: 30.}  # opendbc radar_race.py OWN_CRUISE_MODES: every launch is a creep, for at most this long
-RACE_TEST_FIRST_FRAME = (3, 4, 5, 6, 7, 8)  # opendbc radar_race.py FIRST_FRAME_MODES: the launch on the plan's first frame asking to go
+                   6: "m6 bits, radar on", 7: "m7 own cruise", 8: "m8 rejoin", 9: "m9 radar acc off"}
+RACE_TEST_CREEP_S = {7: 20., 8: 30., 9: 30.}  # opendbc radar_race.py OWN_CRUISE_MODES: every launch is a creep, for at most this long
+RACE_TEST_FIRST_FRAME = (3, 4, 5, 6, 7, 8, 9)  # opendbc radar_race.py FIRST_FRAME_MODES: the launch on the plan's first frame asking to go
 
 
 class MazdaRaceTest:
